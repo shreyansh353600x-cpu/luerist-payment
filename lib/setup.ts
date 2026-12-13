@@ -136,6 +136,7 @@ export async function runMigrations() {
       if (done.rowCount) return;
       await c.query(m.sql);
       if (m.version === 1) await seed(c);
+      if (m.fn) await m.fn(c);
       await c.query(`insert into schema_migrations(version, name) values ($1, $2)`, [m.version, m.name]);
     });
   }

@@ -1,4 +1,4 @@
-# LUÉRIST ERP — Phase 1
+# LUÉRIST ERP
 
 A single, connected ERP for LUÉRIST: funding, money movement, manufacturing, purchasing, inventory, sales, billing and the books behind all of it.
 
@@ -68,9 +68,23 @@ DATABASE_URL=postgres://… npm run dev
 node scripts/test-api.mjs
 ```
 
-## Next phases (from the full requirements)
+## Phase 2 modules
 
-Employees & HR portal (attendance, leaves, payroll, tasks, performance), events & stalls, influencer collaborations, advertising campaigns, website & technology subscriptions, documentation and compliance tracker, refunds & exchanges module, CRM and support tickets, purchase requisitions and quotation comparison, product costing calculator, forecasting, credit and debit notes. The ledger, approvals, payments, expenses, inventory and file storage built here are the shared foundation those modules plug into.
+- **Orders**: approved orders can be edited (products, shades, quantity, price, charges, dates). An edit sends the order back for approval as a new revision; rejecting it restores the previous version automatically. Quantities can't go below what was already received.
+- **Delete**: orders and contacts with nothing linked are removed completely. With money or stock linked, only the Super Admin can force-delete — every payment, vendor bill, goods receipt and linked expense is reversed first and the record is hidden (audit log keeps everything).
+- **HR**: employees (with optional login), check-in / check-out, attendance month view and corrections, leave requests with balances, holidays, announcements, payroll from attendance (approval → posts salary expense / payable / statutory / advance recovery), salary payments, salary advances, payslip PDFs.
+- **My work**: every staff login gets tasks, attendance, leaves, payslips and expense claims.
+- **Record modules** (one shared engine, `lib/modulesConfig.ts`): stalls & events (stock to the event, stall sales, linked expenses, event P&L PDF), influencer collaborations (barter dispatch from stock at cost, cash fees, shipping, deliverables, performance), ad campaigns, website & technology renewals, documents with versions and confidentiality, compliance due dates, refunds (vendor refunds, customer refunds, write-off of the unrefunded part), customer support tickets, purchase requests with quotation comparison → order, product costing, tasks.
+- **Sales returns**: partial returns reverse revenue, GST and cost for the returned units only.
+- **Loans**: money kept back by the lender can be booked as charges or as closing an earlier business loan; EMIs can be paid by a person from their own money (the business then owes them).
+- **Address search** everywhere an address is typed: OpenStreetMap (Photon) search and India Post PIN-code lookup — free, no key, cached.
+- **Excel import** (Settings → Import from old app, Super Admin): upload the old app's full export, review a preview with every assumption, then import in one all-or-nothing transaction. Owner answers the old app didn't know are typed on that screen; defaults can be supplied through the `IMPORT_DEFAULTS` environment variable (JSON). The workbook itself is never stored in the repository.
+
+Tests: `node scripts/test-v2.mjs` (after `test-api.mjs`) and `IMPORT_FILE=/path/export.xlsx node scripts/test-import.mjs` on a fresh database.
+
+## Still to come
+
+Forecasting, credit / debit notes, performance reviews.
 
 ## Previous app
 

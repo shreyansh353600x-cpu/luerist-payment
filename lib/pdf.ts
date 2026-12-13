@@ -308,6 +308,57 @@ export async function renderDocument(ctx: Ctx, type: string, id: number): Promis
     doc.signatures(['Received by', 'Verified by']);
     doc.footer(`${g.code}`);
     name = `${g.code.replace(/\//g, '-')}.pdf`;
+  } else if (type === 'payslip') {
+    const p = await one<any>(
+      `select ps.*, r.period, r.code as run_code, r.status as run_status, e.code as emp_code, e.full_name, e.department, e.designation, e.joining_date, e.bank_details, e.user_id
+       from payslips ps join payroll_runs r on r.id = ps.run_id join employees e on e.id = ps.employee_id where ps.id = $1`, [id]);
+    if (!p) throw notFound('Payslip');
+    if (p.user_id !== ctx.user.id) need(ctx, 'payroll', 'view');
+    if (p.run_status !== 'approved' && p.user_id === ctx.user.id && !can(ctx, 'payroll', 'view')) throw forbidden('This payslip is not final yet');
+    const [y, m] = p.period.split('-').map(Number);
+    const monthName = new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    doc.header('Salary Slip', [['Month', monthName], ['Employee ID', p.emp_code], ['Payroll', p.run_code], ['Status', p.status.replace(/_/g, ' ')]]);
+    doc.party('Employee', [p.full_name, [p.designation, p.department].filter(Boolean).join(' · '), p.joining_date ? `Joined ${fmtDate(p.joining_date)}` : null],
+      { label: 'Attendance', lines: [`Working days: ${p.working_days}`, `Paid days: ${p.payable_days}`, `Loss of pay: ${p.lop_days}`] });
+    doc.table([{ label: 'Earnings', w: 180 }, { label: 'Amount', w: 80, align: 'right' }, { label: 'Deductions', w: 175, align: 'right' }, { label: 'Amount', w: 80, align: 'right' }], [
+      ['Basic / fixed salary (earned)', inr(p.earned), 'Statutory (PF / ESI / TDS)', inr(p.statutory)],
+      ['Allowances', inr(p.allowances), 'Advance recovery', inr(p.advance_recovery)],
+      ['Bonus', inr(p.bonus), 'Other deductions', inr(p.deductions)],
+      ['Incentives', inr(p.incentives), '', ''],
+    ]);
+    doc.totals([['Gross earnings', inr(p.gross)], ['Total deductions', inr(r2(Number(p.statutory) + Number(p.advance_recovery) + Number(p.deductions)))], ['Net pay', inr(p.net), true]]);
+    doc.note('Net pay in words', words(Number(p.net)));
+    doc.note('Notes', p.notes);
+    doc.signatures(['Employee', 'For LUÉRIST — HR']);
+    doc.footer(`${p.run_code} · Monthly fixed salary ${inr(p.fixed)} · This is a computer-generated document`);
+    name = `Payslip-${p.emp_code}-${p.period}.pdf`;
+  } else if (type === 'event-statement' || type === 'influencer-statement') {
+    const mod = type === 'event-statement' ? 'events' : 'influencers';
+    const { getRecord } = await import('./services/records');
+    const r = await getRecord(ctx, mod, id);
+    const sm = r.summary || {};
+    if (mod === 'events') {
+      doc.header('Event Profit Statement', [['Event', r.code], ['Dates', `${fmtDate(r.start_date)}${r.end_date && r.end_date !== r.start_date ? ' – ' + fmtDate(r.end_date) : ''}`], ['Status', r.status.replace(/_/g, ' ')], ['Venue', r.data?.venue || '—']]);
+      doc.party('Event', [r.title, r.data?.category, r.party_name ? `Organizer: ${r.party_name}` : null, r.data?.stall_number ? `Stall ${r.data.stall_number}` : null],
+        { label: 'Stock', lines: [`Allocated: ${sm.allocated || 0}`, `Returned: ${sm.returned || 0}`, `Still at event: ${sm.at_event || 0}`] });
+      doc.table([{ label: 'Expense', w: 300 }, { label: 'Status', w: 100 }, { label: 'Amount', w: 115, align: 'right' }],
+        r.expenses.map((e: any) => [`${e.code} · ${e.category}\n${e.title}`, `${e.status} / ${e.payment_status}`, inr(e.total)]));
+      const modes = Object.entries(sm.by_mode || {}).map(([k, v]) => [`Sales · ${k}`, inr(v)] as [string, string]);
+      doc.totals([['Gross sales (incl. GST)', inr(sm.gross_sales)], ...modes, ['Net revenue (excl. GST)', inr(sm.revenue)], ['Cost of goods sold', inr(sm.cogs)], ['Event expenses', inr(sm.expenses)],
+        ...(sm.deposits ? [['Refundable deposits (not expense)', inr(sm.deposits)] as [string, string]] : []), ['Event profit / loss', inr(sm.profit), true]]);
+      name = `Event-${r.code.replace(/\//g, '-')}.pdf`;
+    } else {
+      doc.header('Influencer Collaboration Statement', [['Collaboration', r.code], ['Type', String(r.data?.collab_type || '').replace('_', ' + ')], ['Status', r.status.replace(/_/g, ' ')], ['Post by', fmtDate(r.due_date)]]);
+      doc.party('Influencer', [r.party_name, r.party_phone, r.party_email], { label: 'Collaboration', lines: [r.title] });
+      doc.table([{ label: 'Product sent', w: 260 }, { label: 'Batch', w: 90 }, { label: 'Qty', w: 55, align: 'right' }, { label: 'Cost', w: 110, align: 'right' }],
+        (r.movements || []).map((m: any) => [`${m.name}${m.shade ? ' – ' + m.shade : ''} (${m.sku})`, m.batch_no || '', m.qty, inr(Number(m.qty) * Number(m.unit_cost))]));
+      doc.table([{ label: 'Deliverable', w: 160 }, { label: 'Qty', w: 40, align: 'right' }, { label: 'Deadline', w: 90 }, { label: 'Status', w: 105 }, { label: 'Link', w: 120 }],
+        (r.data?.deliverables || []).map((d: any) => [d.type || '', d.qty || 1, fmtDate(d.deadline), String(d.status || 'pending').replace(/_/g, ' '), d.link || '']));
+      doc.totals([['Product cost (barter)', inr(sm.product_cost)], ['Cash paid / payable', inr(sm.cash)], ['Shipping', inr(sm.shipping)], ['Other', inr(sm.other)], ['Total collaboration cost', inr(sm.total_cost), true]]);
+      name = `Collab-${r.code}.pdf`;
+    }
+    doc.signatures(['Prepared by', 'Approved by']);
+    doc.footer(`${r.code} · generated ${new Date().toISOString().slice(0, 10)}`);
   } else throw notFound('Document type');
 
   return { name, body: await doc.buffer() };

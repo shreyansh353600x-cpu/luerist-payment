@@ -13,11 +13,14 @@ import { SalesList, SaleForm, SaleDetail } from './views/Sales';
 import { Ledger, Reports, Billing } from './views/Accounting';
 import { Users, Roles, Settings, Audit, Profile } from './views/Admin';
 import { Portal, PortalOrder } from './views/Portal';
+import { RecordsPage } from './views/Records';
+import { Employees, Attendance, Leaves, Payroll, MyWork } from './views/HR';
 
 type NavItem = { to: string; label: string; ic: string; show: (c: (m: string, a?: string) => boolean) => boolean; count?: 'approvals' | 'notes' };
 const NAV: [string, NavItem[]][] = [
   ['Overview', [
-    { to: '/', label: 'Dashboard', ic: '◈', show: (c) => c('dashboard') },
+    { to: '/', label: 'Dashboard', ic: '◈', show: (c) => c('dashboard') && (c('funding') || c('sales') || c('purchase_orders') || c('expenses') || c('inventory')) },
+    { to: '/my', label: 'My work', ic: '✎', show: () => true },
     { to: '/approvals', label: 'Approvals', ic: '✓', show: (c) => c('approvals') || c('approvals', 'approve'), count: 'approvals' },
     { to: '/notifications', label: 'Notifications', ic: '◔', show: () => true, count: 'notes' },
   ]],
@@ -37,10 +40,26 @@ const NAV: [string, NavItem[]][] = [
     { to: '/purchase-orders', label: 'Orders', ic: '☰', show: (c) => c('purchase_orders') },
     { to: '/grn', label: 'Goods Receipt', ic: '⬇', show: (c) => c('grn') },
     { to: '/inventory', label: 'Inventory', ic: '◫', show: (c) => c('inventory') },
+    { to: '/purchase-requests', label: 'Purchase Requests', ic: '✋', show: (c) => c('purchase_requests') },
+    { to: '/costing', label: 'Product Costing', ic: '∑', show: (c) => c('costing') },
   ]],
   ['Sales', [
     { to: '/sales', label: 'Sales & Revenue', ic: '◆', show: (c) => c('sales') },
-    { to: '/customers', label: 'Customers', ic: '☺', show: (c) => c('contacts') || c('sales') },
+    { to: '/customers', label: 'Customers', ic: '☺', show: (c) => c('contacts') || c('sales') || c('crm') },
+    { to: '/support', label: 'Customer Support', ic: '☎', show: (c) => c('crm') },
+    { to: '/refunds', label: 'Refunds & Returns', ic: '↺', show: (c) => c('refunds') },
+  ]],
+  ['Marketing', [
+    { to: '/events', label: 'Stalls & Events', ic: '⛺', show: (c) => c('events') },
+    { to: '/influencers', label: 'Influencers', ic: '★', show: (c) => c('influencers') },
+    { to: '/campaigns', label: 'Ad Campaigns', ic: '◎', show: (c) => c('campaigns') },
+  ]],
+  ['People', [
+    { to: '/hr/employees', label: 'Employees', ic: '☻', show: (c) => c('employees') },
+    { to: '/hr/attendance', label: 'Attendance', ic: '◷', show: (c) => c('attendance') },
+    { to: '/hr/leaves', label: 'Leaves & Holidays', ic: '☼', show: (c) => c('leaves') },
+    { to: '/hr/payroll', label: 'Payroll', ic: '₹', show: (c) => c('payroll') },
+    { to: '/tasks', label: 'Tasks & Projects', ic: '☑', show: (c) => c('tasks') },
   ]],
   ['Accounts', [
     { to: '/ledger', label: 'Ledger', ic: '≣', show: (c) => c('ledger') },
@@ -51,6 +70,9 @@ const NAV: [string, NavItem[]][] = [
   ['Administration', [
     { to: '/users', label: 'Users', ic: '☻', show: (c) => c('users') },
     { to: '/roles', label: 'Roles & Permissions', ic: '⚿', show: (c) => c('roles') },
+    { to: '/technology', label: 'Website & Tech', ic: '⌘', show: (c) => c('technology') },
+    { to: '/documents', label: 'Documents', ic: '▢', show: (c) => c('documents') },
+    { to: '/compliance', label: 'Compliance', ic: '⚑', show: (c) => c('compliance') },
     { to: '/settings', label: 'Settings', ic: '⚙', show: (c) => c('settings') },
     { to: '/audit', label: 'Audit Log', ic: '⌕', show: (c) => c('audit') },
   ]],
@@ -248,7 +270,24 @@ function Router() {
     return <Portal />;
   }
   switch (a) {
-    case undefined: return can('dashboard') ? <Dashboard /> : <Profile />;
+    case undefined: return can('dashboard') && (can('funding') || can('sales') || can('purchase_orders') || can('expenses') || can('inventory')) ? <Dashboard /> : <MyWork />;
+    case 'my': return <MyWork />;
+    case 'events': return <RecordsPage key="events" module="events" />;
+    case 'influencers': return <RecordsPage key="influencers" module="influencers" />;
+    case 'campaigns': return <RecordsPage key="campaigns" module="campaigns" />;
+    case 'technology': return <RecordsPage key="technology" module="technology" />;
+    case 'documents': return <RecordsPage key="documents" module="documents" />;
+    case 'compliance': return <RecordsPage key="compliance" module="compliance" />;
+    case 'refunds': return <RecordsPage key="refunds" module="refunds" />;
+    case 'support': return <RecordsPage key="tickets" module="tickets" />;
+    case 'purchase-requests': return <RecordsPage key="purchase_requests" module="purchase_requests" />;
+    case 'costing': return <RecordsPage key="costing" module="costing" />;
+    case 'tasks': return <RecordsPage key="tasks" module="tasks" />;
+    case 'hr':
+      if (b === 'attendance') return <Attendance />;
+      if (b === 'leaves') return <Leaves />;
+      if (b === 'payroll') return <Payroll />;
+      return <Employees />;
     case 'approvals': return <Approvals />;
     case 'notifications': return <Notifications />;
     case 'funding': return b ? <FundingDetail id={Number(b)} /> : <FundingList />;

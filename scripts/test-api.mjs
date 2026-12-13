@@ -22,7 +22,7 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.05;
 
 const admin = client();
 const st = await admin.get('setup/status');
-if (!st.data.has_users) must(await admin.post('setup', { username: 'founder', full_name: 'Shreyansh Tiwari', email: 'founder@luerist.in', password: 'Founder123' }), 'setup creates super admin');
+if (!st.data.has_users) must(await admin.post('setup', { username: 'founder', full_name: 'Founder Test', email: 'founder@luerist.in', password: 'Founder123' }), 'setup creates super admin');
 must(await admin.post('auth/login', { identifier: 'founder', password: 'Founder123' }), 'super admin login');
 const me = must(await admin.get('auth/me'), 'me');
 log(me.user.is_super_admin, 'founder is super admin');
@@ -47,7 +47,7 @@ log(ld.schedule[3].due_date === '2027-02-28', `Feb EMI date adjusted to ${ld.sch
 log(near(ld.details.emi_amount, 88848.79), 'EMI formula correct');
 
 // ── Owner capital ──
-must(await admin.post('funding', { kind: 'owner_capital', party_name: 'Shreyansh Tiwari', amount: 200000, received_date: '2026-10-01', receiving_account_id: bank.id }), 'owner capital');
+must(await admin.post('funding', { kind: 'owner_capital', party_name: 'Founder Test', amount: 200000, received_date: '2026-10-01', receiving_account_id: bank.id }), 'owner capital');
 
 // ── trading account & transfer ──
 const tr = must(await admin.post('accounts', { name: 'Zerodha Trading', subtype: 'trading', platform: 'Zerodha' }), 'trading account');
@@ -63,11 +63,11 @@ log(near(pnl.revenue, 0), 'loan & transfer did not create revenue');
 log(near(pnl.trading_result, 4800), `trading result ${pnl.trading_result}`);
 
 // ── wallet holder ──
-const wh = must(await admin.post('parties', { name: 'Yogesh Mishra', category: 'wallet_holder', phone: '9811111111', profile: { payment_limit: 100000 } }), 'wallet holder');
+const wh = must(await admin.post('parties', { name: 'Wallet Tester', category: 'wallet_holder', phone: '9811111111', profile: { payment_limit: 100000 } }), 'wallet holder');
 const wallets = must(await admin.get('wallets'), 'wallets');
 const wrow = wallets.rows.find((w) => w.id === wh.id);
 must(await admin.post('transfers', { from_account_id: bank.id, to_account_id: wrow.wallet_account_id, amount: 50000, purpose: 'Wallet funding', approve_now: true }), 'fund wallet 50k');
-const whUser = must(await admin.post(`parties/${wh.id}/portal-user`, { username: 'yogesh' }), 'wallet portal user');
+const whUser = must(await admin.post(`parties/${wh.id}/portal-user`, { username: 'wallet1' }), 'wallet portal user');
 
 // ── manufacturer, products, PO ──
 const mfr = must(await admin.post('parties', { name: 'Glow Labs Pvt Ltd', category: 'manufacturer', phone: '9822222222', mfr_status: 'active', gstin: '07ABCDE1234F1Z5' }), 'manufacturer');
@@ -117,8 +117,8 @@ const appr = must(await admin.get('approvals'), 'approvals list');
 const pa = appr.find((a) => a.record_type === 'payment' && a.record_id === pay.id);
 must(await admin.post(`approvals/${pa.id}/approve`, { note: 'ok' }), 'payment approved');
 const w = client();
-must(await w.post('auth/login', { identifier: 'yogesh', password: whUser.temporary_password }), 'wallet holder login');
-must(await w.post('auth/change-password', { current_password: whUser.temporary_password, new_password: 'Yogesh2026x' }), 'wallet holder changes password');
+must(await w.post('auth/login', { identifier: 'wallet1', password: whUser.temporary_password }), 'wallet holder login');
+must(await w.post('auth/change-password', { current_password: whUser.temporary_password, new_password: 'Wallet2026x' }), 'wallet holder changes password');
 const wp = must(await w.get('portal'), 'wallet portal');
 log(near(wp.wallet.balance, 50000) && wp.wallet.requests.length === 1, `wallet balance ${wp.wallet.balance}, 1 request`);
 must(await w.post(`portal/payments/${pay.id}/submit`, { reference: 'UTR123456', paid_from: 'wallet' }), 'wallet holder submits payment');

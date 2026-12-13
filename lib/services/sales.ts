@@ -214,3 +214,63 @@ export async function updateFulfilment(ctx: Ctx, id: number, status: string) {
   await audit(ctx, 'fulfilment', 'sales', 'sales_order', s.invoice_no, null, { fulfilment_status: status });
   return s;
 }
+
+/** Partial (or full) return of items from a sale. Revenue, GST and cost are reversed only for the returned units;
+ *  stock goes back to the selling location, the Returns area or the Damaged area. A refund can be paid at the same time. */
+export async function returnSale(ctx: Ctx, id: number, b: any) {
+  need(ctx, 'sales', 'cancel');
+  if (!b.reason || String(b.reason).trim().length < 3) throw bad('Reason is required');
+  const date = needDate(b.date || today(), 'return date');
+  return tx(async (c) => {
+    const s = await one<any>(`select * from sales_orders where id = $1 for update`, [id], c);
+    if (!s) throw notFound('Sale');
+    if (s.status === 'cancelled') throw bad('Sale is cancelled');
+    const where = b.condition === 'damaged' ? 'damaged' : b.condition === 'returns' ? 'returns' : 'restock';
+    const toLoc = where === 'restock' ? s.location_id : (await one<any>(`select id from locations where type = $1 order by id limit 1`, [where], c))?.id;
+    let taxable = 0, tax = 0, total = 0, cost = 0;
+    const done: any[] = [];
+    for (const r of b.items || []) {
+      const qty = Number(r.qty);
+      if (!(qty > 0)) continue;
+      const it = await one<any>(`select * from sales_items where id = $1 and sales_order_id = $2 for update`, [Number(r.sales_item_id), id], c);
+      if (!it) throw bad('Item is not part of this sale');
+      const left = r2(Number(it.qty) - Number(it.returned_qty));
+      if (qty > left) throw bad(`${it.name}${it.shade ? ' – ' + it.shade : ''}: only ${left} can be returned`);
+      const f = qty / Number(it.qty);
+      const lt = r2(Number(it.taxable) * f), lx = r2(Number(it.tax) * f), lc = r2(Number(it.cost) * f);
+      taxable += lt; tax += lx; total += r2(lt + lx); cost += lc;
+      let need_ = qty;
+      for (const a of it.batches || []) {
+        if (need_ <= 0) break;
+        const take = Math.min(need_, Number(a.qty));
+        await addMovement(c, ctx, { date, product_id: it.product_id, batch_id: a.batch_id, to: toLoc, qty: take, type: 'customer_return', unit_cost: a.unit_cost, ref_module: 'sales', ref_id: id, reason: b.reason });
+        need_ = r2(need_ - take);
+      }
+      await c.query(`update sales_items set returned_qty = returned_qty + $2 where id = $1`, [it.id, qty]);
+      done.push({ item: it.name, shade: it.shade, qty, value: r2(lt + lx) });
+    }
+    if (!done.length) throw bad('Enter the quantity being returned');
+    taxable = r2(taxable); tax = r2(tax); total = r2(total); cost = r2(cost);
+    const lines: any[] = [{ account_id: await acct('contra_revenue', c), debit: taxable, memo: 'Sales return' }, { account_id: await acct('ar', c), party_id: s.customer_party_id, credit: total }];
+    if (tax > 0) lines.push({ account_id: await acct('gst_output', c), debit: tax, memo: 'GST on returned goods' });
+    const je = await post(c, ctx, { date, narration: `Return on ${s.invoice_no}: ${b.reason}`, module: 'sales', type: 'sales_return', id, lines });
+    if (cost > 0) {
+      await post(c, ctx, {
+        date, narration: `Cost of returned goods – ${s.invoice_no}${where === 'damaged' ? ' (damaged, not resellable)' : ''}`, module: 'sales', type: 'sales_return_cogs', id,
+        lines: [{ account_id: await acct(where === 'damaged' ? 'inventory_loss' : 'inventory', c), debit: cost }, { account_id: await acct('cogs', c), credit: cost }],
+      });
+      if (where === 'damaged') {
+        // damaged units carry no stock value
+        await c.query(`update stock_movements set unit_cost = 0 where ref_module = 'sales' and ref_id = $1 and movement_type = 'customer_return' and to_location_id = $2 and movement_date = $3`, [id, toLoc, date]);
+      }
+    }
+    const all = await one<any>(`select sum(qty) as q, sum(returned_qty) as r from sales_items where sales_order_id = $1`, [id], c);
+    await c.query(`update sales_orders set returned_total = returned_total + $2, fulfilment_status = $3 where id = $1`, [id, total, Number(all.r) >= Number(all.q) ? 'returned' : 'partially_returned']);
+    if (b.refund && Number(b.refund.amount) > 0) {
+      await createPayment(ctx, { direction: 'out', amount: b.refund.amount, pay_date: date, against_type: 'sales_order', against_id: id, party_id: s.customer_party_id, account_id: b.refund.account_id, mode: b.refund.mode, reference: b.refund.reference, purpose: `Refund for return on ${s.invoice_no}`, allow_overpayment: true }, { c, skipApproval: true });
+    }
+    await refreshLinked(c, 'sales_order', id);
+    await audit(ctx, 'return', 'sales', 'sales_order', s.invoice_no, null, { items: done, total, txn: je.txn_no }, b.reason, c);
+    return { ok: true, total, items: done, txn_no: je.txn_no };
+  });
+}

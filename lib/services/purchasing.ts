@@ -52,13 +52,68 @@ async function history(c: Q, ctx: Ctx, poId: number, status: string, note?: stri
 }
 
 async function writeItems(c: Q, poId: number, items: any[]) {
-  await c.query(`delete from po_items where po_id = $1`, [poId]);
+  // Lines are updated in place so goods already received stay linked to their order line.
+  const existing = await q<any>(`select * from po_items where po_id = $1`, [poId], c);
+  const keep = new Set<number>();
   for (const it of items) {
+    const ex = it.id ? existing.find((e) => e.id === Number(it.id)) : null;
+    if (ex) {
+      if (Number(ex.received_qty) > 0 && it.quantity < Number(ex.received_qty)) throw bad(`${ex.product_name}${ex.shade ? ' – ' + ex.shade : ''}: ${ex.received_qty} already received, quantity cannot be lower`);
+      if (Number(ex.received_qty) > 0 && ex.product_id && it.product_id && Number(it.product_id) !== ex.product_id) throw bad(`${ex.product_name}: goods are already received, the product cannot be changed`);
+      await c.query(
+        `update po_items set product_id = $2, product_name = $3, category = $4, sku = $5, variant = $6, shade = $7, size = $8, unit = $9, description = $10, moq = $11,
+           quantity = $12, unit_price = $13, amount = $14, cost_parts = $15 where id = $1`,
+        [ex.id, it.product_id || ex.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+      );
+      keep.add(ex.id);
+    } else {
+      const row = await one<any>(
+        `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id`,
+        [poId, it.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+        c,
+      );
+      keep.add(row.id);
+    }
+  }
+  for (const e of existing) {
+    if (keep.has(e.id)) continue;
+    const used = await one<any>(`select 1 from grn_items where po_item_id = $1 limit 1`, [e.id], c);
+    if (Number(e.received_qty) > 0 || used) throw bad(`${e.product_name}${e.shade ? ' – ' + e.shade : ''} has goods received and cannot be removed`);
+    await c.query(`delete from po_items where id = $1`, [e.id]);
+  }
+}
+
+const SNAP_COLS = ['party_id', 'materials', 'cost_breakdown', 'extra_charges', 'shipping_charges', 'subtotal', 'gst_applicable', 'gst_rate', 'gst_amount', 'total', 'advance_amount', 'documents',
+  'representative', 'representative_contact', 'production_start', 'expected_completion', 'expected_dispatch', 'expected_delivery', 'delivery_location',
+  'transport_responsibility', 'special_conditions', 'payment_due_date', 'payment_terms', 'notes', 'order_date'];
+const JSON_COLS = ['materials', 'cost_breakdown', 'extra_charges'];
+
+async function snapshot(c: Q, po: any) {
+  const items = await q<any>(`select * from po_items where po_id = $1 order by id`, [po.id], c);
+  const head: any = {};
+  for (const k of SNAP_COLS) head[k] = po[k];
+  return { head, items };
+}
+
+async function restoreSnapshot(c: Q, poId: number, snap: any) {
+  const keys = SNAP_COLS.filter((k) => k in snap.head);
+  await c.query(
+    `update purchase_orders set ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() where id = $1`,
+    [poId, ...keys.map((k) => (JSON_COLS.includes(k) ? JSON.stringify(snap.head[k]) : snap.head[k]))],
+  );
+  const ids = snap.items.map((i: any) => i.id);
+  await c.query(`delete from po_items where po_id = $1 and not (id = any($2)) and not exists (select 1 from grn_items g where g.po_item_id = po_items.id)`, [poId, ids]);
+  for (const it of snap.items) {
     await c.query(
-      `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-      [poId, it.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
-        it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+      `insert into po_items(id, po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+       on conflict (id) do update set product_id = excluded.product_id, product_name = excluded.product_name, category = excluded.category, sku = excluded.sku, variant = excluded.variant,
+         shade = excluded.shade, size = excluded.size, unit = excluded.unit, description = excluded.description, moq = excluded.moq, quantity = excluded.quantity,
+         unit_price = excluded.unit_price, amount = excluded.amount, cost_parts = excluded.cost_parts`,
+      [it.id, poId, it.product_id, it.product_name, it.category, it.sku, it.variant, it.shade, it.size, it.unit, it.description, it.moq, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
     );
   }
 }
@@ -114,10 +169,26 @@ registerApproval('purchase_order', {
   async onApprove(c, ctx, a) {
     const po = await one<any>(`select * from purchase_orders where id = $1 for update`, [a.record_id], c);
     if (!po || po.status !== 'pending_approval') throw bad('Order is not awaiting approval');
+    const restore = a.payload?.restore_status;
+    if (restore) {
+      await c.query(`update purchase_orders set status = $2, approved_by = $3, approved_at = now() where id = $1`, [po.id, restore, ctx.user.id]);
+      await history(c, ctx, po.id, restore, `Revision ${a.payload.revision} approved — order continues as ${restore.replace(/_/g, ' ')}`);
+      const pu = await partyUsers(po.party_id, c);
+      if (pu.length && !['draft', 'approved'].includes(restore)) {
+        await notify(c, pu, { category: 'order', title: `Order ${po.code} was revised`, body: `Revision ${a.payload.revision} — please check the updated quantities and prices`, module: 'purchase_orders', record_id: String(po.id), link: `/portal/orders/${po.id}`, priority: 'high', dedupe_key: `po-rev:${po.id}:${a.payload.revision}` });
+      }
+      return;
+    }
     await c.query(`update purchase_orders set status = 'approved', approved_by = $2, approved_at = now() where id = $1`, [po.id, ctx.user.id]);
     await history(c, ctx, po.id, 'approved', 'Approved');
   },
   async onReject(c, ctx, a, status) {
+    if (a.payload?.snapshot) {
+      await restoreSnapshot(c, a.record_id, a.payload.snapshot);
+      await c.query(`update purchase_orders set status = $2, revision = greatest(revision - 1, 1) where id = $1`, [a.record_id, a.payload.restore_status]);
+      await history(c, ctx, a.record_id, a.payload.restore_status, `Revision ${a.payload.revision} ${status === 'returned' ? 'returned' : 'rejected'} — previous version restored`);
+      return;
+    }
     const st = status === 'returned' ? 'draft' : 'rejected';
     await c.query(`update purchase_orders set status = $2 where id = $1`, [a.record_id, st]);
     await history(c, ctx, a.record_id, st, status === 'returned' ? 'Returned for changes' : 'Rejected');
@@ -156,43 +227,160 @@ registerApproval('po_change', {
   },
 });
 
+const SAFE_FIELDS = ['representative', 'representative_contact', 'production_start', 'expected_completion', 'expected_dispatch', 'delivery_location', 'notes', 'documents'];
+
 export async function updatePO(ctx: Ctx, id: number, b: any) {
   need(ctx, 'purchase_orders', 'edit');
   return tx(async (c) => {
     const po = await one<any>(`select * from purchase_orders where id = $1 for update`, [id], c);
-    if (!po) throw notFound('Order');
-    if (!['draft', 'rejected'].includes(po.status)) {
-      // after approval only non-commercial details can change directly
-      const safe = ['representative', 'representative_contact', 'production_start', 'expected_completion', 'expected_dispatch', 'delivery_location', 'notes', 'documents'];
-      const bad_ = Object.keys(b).filter((k) => !safe.includes(k) && !['submit', 'approve_now'].includes(k));
-      if (bad_.length) throw bad('This order is approved. Price, quantity, products and payment terms can only change through a change request.');
-      const sets = Object.keys(b).filter((k) => safe.includes(k));
+    if (!po || po.deleted_at) throw notFound('Order');
+    if (po.status === 'cancelled') throw bad('Cancelled orders cannot be edited');
+    const onlySafe = Object.keys(b).every((k) => SAFE_FIELDS.includes(k) || ['submit', 'approve_now'].includes(k));
+    if (!['draft', 'rejected', 'pending_approval'].includes(po.status) && onlySafe) {
+      const sets = Object.keys(b).filter((k) => SAFE_FIELDS.includes(k));
+      if (!sets.length) return po;
       const row = await one<any>(`update purchase_orders set ${sets.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() where id = $1 returning *`, [id, ...sets.map((k) => (b[k] === '' ? null : b[k]))], c);
       await audit(ctx, 'update', 'purchase_orders', 'purchase_order', po.code, po, row, null, c);
       return row;
     }
     const t = computeTotals(b);
+    // An order that was already approved can be edited, but it goes back for approval.
+    let restore: string | null = null;
+    let snap: any = null;
+    let revision = Number(po.revision || 1);
+    const pending = await pendingFor('purchase_order', id, c);
+    if (po.status === 'pending_approval') {
+      if (pending?.payload?.restore_status) { restore = pending.payload.restore_status; snap = pending.payload.snapshot; revision = Number(pending.payload.revision || revision); }
+      if (pending) await c.query(`update approvals set status = 'cancelled', decided_at = now(), decision_note = 'Order edited again before approval' where id = $1`, [pending.id]);
+    } else if (!['draft', 'rejected'].includes(po.status)) {
+      restore = po.status;
+      snap = await snapshot(c, po);
+      revision += 1;
+    }
+    const newParty = Number(b.party_id || po.party_id);
+    if (restore && newParty !== po.party_id) {
+      const used = await one<any>(
+        `select (select count(*) from grns where po_id = $1) + (select count(*) from payments where against_type = 'purchase_order' and against_id = $1 and status not in ('cancelled','reversed','failed'))
+           + (select count(*) from purchase_bills where po_id = $1 and status = 'posted') as n`, [id], c);
+      if (Number(used.n) > 0) throw bad('Goods, bills or payments are already recorded with this party — the manufacturer/supplier cannot be changed. Cancel and create a new order instead.');
+    }
     const vals: any = {};
     for (const k of HEAD) if (k in b) vals[k] = b[k] === '' ? null : b[k];
     const keys = Object.keys(vals);
     const row = await one<any>(
       `update purchase_orders set party_id = $2, materials = $3, cost_breakdown = $4, extra_charges = $5, shipping_charges = $6, subtotal = $7, gst_applicable = $8, gst_rate = $9,
-         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = 'draft', updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 14}`).join('')} where id = $1 returning *`,
-      [id, Number(b.party_id || po.party_id), JSON.stringify(b.materials || po.materials), JSON.stringify(b.cost_breakdown || po.cost_breakdown), JSON.stringify(t.extras), t.shipping, t.subtotal,
-        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, ...keys.map((k) => vals[k])],
+         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = $14, revision = $15, updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 16}`).join('')} where id = $1 returning *`,
+      [id, newParty, JSON.stringify(b.materials || po.materials), JSON.stringify(b.cost_breakdown || po.cost_breakdown), JSON.stringify(t.extras), t.shipping, t.subtotal,
+        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, restore ? 'pending_approval' : 'draft', revision, ...keys.map((k) => vals[k])],
       c,
     );
     await writeItems(c, id, t.items);
-    await audit(ctx, 'update', 'purchase_orders', 'purchase_order', po.code, po, row, null, c);
-    if (b.submit) await submitPOIn(c, ctx, row, !!b.approve_now);
+    await audit(ctx, restore ? 'revise' : 'update', 'purchase_orders', 'purchase_order', po.code, { ...po, items: snap?.items }, { ...row, items: t.items }, b.edit_reason || null, c);
+    if (restore) {
+      await history(c, ctx, id, 'pending_approval', `Edited — revision ${revision} (total ₹${po.total} → ₹${t.total}). Waiting for re-approval.${b.edit_reason ? ' Reason: ' + b.edit_reason : ''}`);
+      const party = await one<any>(`select name from parties where id = $1`, [newParty], c);
+      const r = await submitForApproval(c, ctx, {
+        type: 'purchase_order', module: 'purchase_orders', record_type: 'purchase_order', record_id: id,
+        title: `Revised order ${po.code} (rev ${revision}) · ${party.name}`, amount: t.total,
+        description: `Edited after ${restore.replace(/_/g, ' ')}. Total ₹${po.total} → ₹${t.total}.${b.edit_reason ? ' ' + b.edit_reason : ''}`,
+        payload: { restore_status: restore, snapshot: snap, revision, previous_total: po.total }, documents: row.documents || [],
+      }, !!b.approve_now);
+      if (r.approval_id) await c.query(`update purchase_orders set approval_id = $2 where id = $1`, [id, r.approval_id]);
+    } else if (b.submit) await submitPOIn(c, ctx, row, !!b.approve_now);
     return one(`select * from purchase_orders where id = $1`, [id], c);
+  });
+}
+
+/** Removes an order. Orders with nothing linked are deleted outright; otherwise a Super Admin can force it,
+ *  which reverses every linked payment, bill, goods receipt and expense first and keeps the order hidden for the audit trail. */
+export async function purgePO(c: Q, ctx: Ctx, po: any, opts: { force?: boolean; reason?: string } = {}) {
+  const reason = opts.reason && opts.reason.trim().length >= 3 ? opts.reason.trim() : `Order ${po.code} deleted`;
+  const pays = await q<any>(`select * from payments where against_type = 'purchase_order' and against_id = $1 and status not in ('cancelled','reversed','failed')`, [po.id], c);
+  const bills = await q<any>(`select * from purchase_bills where po_id = $1 and status = 'posted'`, [po.id], c);
+  const grns = await q<any>(`select * from grns where po_id = $1 and status <> 'reversed'`, [po.id], c);
+  const exps = await q<any>(`select * from expenses where purchase_order_id = $1 and status not in ('cancelled')`, [po.id], c);
+  const linked = pays.length + bills.length + grns.length + exps.length;
+  const cancelApprovals = async () => {
+    await c.query(`update approvals set status = 'cancelled', decided_at = now(), decision_note = $3 where record_type = $1 and record_id = $2 and status = 'pending'`, ['purchase_order', po.id, reason]);
+    await c.query(`update approvals set status = 'cancelled', decided_at = now(), decision_note = $2
+      where record_type = 'po_change' and status = 'pending' and record_id in (select id from po_change_requests where po_id = $1)`, [po.id, reason]);
+  };
+  if (!linked) {
+    await cancelApprovals();
+    await c.query(`delete from po_change_requests where po_id = $1`, [po.id]);
+    await c.query(`delete from po_status_history where po_id = $1`, [po.id]);
+    await c.query(`delete from po_items where po_id = $1`, [po.id]);
+    await c.query(`delete from purchase_orders where id = $1`, [po.id]);
+    await audit(ctx, 'delete', 'purchase_orders', 'purchase_order', po.code, po, null, reason, c);
+    return { mode: 'deleted' as const };
+  }
+  if (!(opts.force && ctx.user.is_super_admin)) {
+    const parts = [pays.length && `${pays.length} payment(s)`, bills.length && `${bills.length} vendor bill(s)`, grns.length && `${grns.length} goods receipt(s)`, exps.length && `${exps.length} expense(s)`].filter(Boolean);
+    throw bad(`${po.code} has ${parts.join(', ')} linked. Cancel it instead, or ask a Super Admin to force-delete (that reverses all of them).`);
+  }
+  for (const p of pays) {
+    if (p.status === 'completed') await reverse(c, ctx, p.journal_entry_id, reason);
+    await c.query(`update payments set status = $2, updated_at = now() where id = $1`, [p.id, p.status === 'completed' ? 'reversed' : 'cancelled']);
+    await c.query(`update approvals set status = 'cancelled', decided_at = now(), decision_note = $2 where record_type = 'payment' and record_id = $1 and status = 'pending'`, [p.id, reason]);
+  }
+  for (const bl of bills) {
+    await reverse(c, ctx, bl.journal_entry_id, reason);
+    await c.query(`update purchase_bills set status = 'cancelled' where id = $1`, [bl.id]);
+  }
+  for (const g of grns) {
+    const moves = await q<any>(`select * from stock_movements where ref_module = 'grn' and ref_id = $1 and status = 'completed' and to_location_id is not null`, [g.id], c);
+    for (const m of moves) {
+      await c.query(`select pg_advisory_xact_lock(7100000 + $1)`, [m.product_id]);
+      // remove the received units from wherever they are now
+      const where = await q<any>(`select location_id, qty from stock_balances where product_id = $1 and batch_id is not distinct from $2 and qty > 0 order by (location_id = $3) desc, qty desc`, [m.product_id, m.batch_id, m.to_location_id], c);
+      let left = Number(m.qty);
+      for (const w of where) {
+        if (left <= 0) break;
+        const take = Math.min(left, Number(w.qty));
+        await addMovement(c, ctx, { product_id: m.product_id, batch_id: m.batch_id, from: w.location_id, qty: take, type: 'grn_reversal', unit_cost: m.unit_cost, ref_module: 'grn', ref_id: g.id, reason });
+        left = r2(left - take);
+      }
+      if (left > 0) {
+        const p = await one<any>(`select name, sku from products where id = $1`, [m.product_id], c);
+        throw bad(`${left} unit(s) of ${p.name} (${p.sku}) from ${g.code} were already sold or written off. Reverse those sales first.`);
+      }
+    }
+    if (g.journal_entry_id) await reverse(c, ctx, g.journal_entry_id, reason);
+    await c.query(`update grns set status = 'reversed' where id = $1`, [g.id]);
+  }
+  for (const e of exps) {
+    if (e.status === 'approved') {
+      const ep = await q<any>(`select * from payments where against_type = 'expense' and against_id = $1 and status = 'completed'`, [e.id], c);
+      for (const p of ep) {
+        await reverse(c, ctx, p.journal_entry_id, reason);
+        await c.query(`update payments set status = 'reversed' where id = $1`, [p.id]);
+      }
+      if (e.journal_entry_id) await reverse(c, ctx, e.journal_entry_id, reason);
+    }
+    await c.query(`update approvals set status = 'cancelled', decided_at = now(), decision_note = $2 where record_type = 'expense' and record_id = $1 and status = 'pending'`, [e.id, reason]);
+    await c.query(`update expenses set status = 'cancelled', payment_status = 'cancelled' where id = $1`, [e.id]);
+  }
+  await cancelApprovals();
+  await c.query(`update po_items set received_qty = 0, accepted_qty = 0, damaged_qty = 0 where po_id = $1`, [po.id]);
+  await c.query(`update purchase_orders set status = 'cancelled', deleted_at = now(), updated_at = now() where id = $1`, [po.id]);
+  await history(c, ctx, po.id, 'cancelled', `Deleted by ${ctx.user.full_name}: ${reason}`);
+  await audit(ctx, 'force_delete', 'purchase_orders', 'purchase_order', po.code, po, { payments: pays.length, bills: bills.length, grns: grns.length, expenses: exps.length }, reason, c);
+  return { mode: 'force_deleted' as const, reversed: { payments: pays.length, bills: bills.length, grns: grns.length, expenses: exps.length } };
+}
+
+export async function deletePO(ctx: Ctx, id: number, b: any) {
+  need(ctx, 'purchase_orders', 'cancel');
+  return tx(async (c) => {
+    const po = await one<any>(`select * from purchase_orders where id = $1 for update`, [id], c);
+    if (!po || po.deleted_at) throw notFound('Order');
+    return purgePO(c, ctx, po, { force: !!b.force, reason: b.reason });
   });
 }
 
 export async function listPOs(ctx: Ctx, f: any, partyScope?: number) {
   if (!partyScope) need(ctx, 'purchase_orders', 'view');
   const params: any[] = [];
-  const w: string[] = [];
+  const w: string[] = ['po.deleted_at is null'];
   if (partyScope) { params.push(partyScope); w.push(`po.party_id = $${params.length}`); w.push(`po.status not in ('draft','pending_approval','approved','rejected')`); }
   if (f.order_type) { params.push(f.order_type); w.push(`po.order_type = $${params.length}`); }
   if (f.status) { params.push(f.status); w.push(`po.status = $${params.length}`); }
@@ -216,7 +404,7 @@ export async function getPO(ctx: Ctx, id: number, partyScope?: number) {
      from purchase_orders po join parties p on p.id = po.party_id left join users u on u.id = po.created_by left join users ap on ap.id = po.approved_by where po.id = $1`,
     [id],
   );
-  if (!po) throw notFound('Order');
+  if (!po || po.deleted_at) throw notFound('Order');
   if (partyScope) {
     if (po.party_id !== partyScope || ['draft', 'pending_approval', 'approved', 'rejected'].includes(po.status)) throw forbidden('This order is not available to you');
   } else need(ctx, 'purchase_orders', 'view');

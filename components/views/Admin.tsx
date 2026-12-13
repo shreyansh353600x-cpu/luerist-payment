@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, fdt, title, Field, Select, Loading, Tabs, Modal, YesNo, AccountPicker, ErrorBox } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, fdt, title, Field, Select, Loading, Tabs, Modal, YesNo, AccountPicker, ErrorBox, AddressInput, Stat } from '../ui';
 
 function Secret({ label, value, note }: { label: string; value: string; note?: string }) {
   return (<><p>{label}</p><div className="secret">{value}</div>{note && <p className="small muted">{note}</p>}<button className="btn sm mt" onClick={() => navigator.clipboard?.writeText(value)}>Copy</button></>);
@@ -158,7 +158,7 @@ export function Roles() {
 }
 
 export function Settings() {
-  const { can, reloadLookups, lookups } = useApp();
+  const { can, reloadLookups, lookups, me } = useApp();
   const { data, reload } = useApi<any>('settings');
   const [tab, setTab] = useState('business');
   const [v, setV] = useState<any>(null);
@@ -179,7 +179,8 @@ export function Settings() {
   return (
     <div>
       <PageHead title="Settings" />
-      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration']]} on={tab} set={setTab} />
+      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration'], ...(me.user.is_super_admin ? [['import', 'Import from old app'] as [string, string]] : [])]} on={tab} set={setTab} />
+      {tab === 'import' && <Importer />}
       {tab === 'business' && (
         <div className="card card-pad">
           <div className="form three">
@@ -192,7 +193,7 @@ export function Settings() {
             <Field label="Phone"><input value={b.phone || ''} onChange={sb('phone')} disabled={!edit} /></Field>
             <Field label="State (for GST place of supply)"><input value={b.state || ''} onChange={sb('state')} disabled={!edit} /></Field>
             <Field label="State code"><input value={b.state_code || ''} onChange={sb('state_code')} disabled={!edit} /></Field>
-            <Field label="Registered address" full><input value={b.address || ''} onChange={sb('address')} disabled={!edit} /></Field>
+            <Field label="Registered address" full>{edit ? <AddressInput value={b.address || ''} onChange={(x) => setV({ ...v, business: { ...b, address: x } })} /> : <input value={b.address || ''} disabled />}</Field>
             <Field label="Invoice terms" full><textarea value={b.invoice_terms || ''} onChange={sb('invoice_terms') as any} disabled={!edit} /></Field>
             <Field label="Bank details on invoices" full><textarea value={b.bank_details || ''} onChange={sb('bank_details') as any} disabled={!edit} /></Field>
           </div>
@@ -346,6 +347,121 @@ export function Profile() {
         <div className="card-head"><h3>My recent sign-ins</h3></div>
         <Table search={false} rows={hist} pageSize={10} cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'success', label: 'Result', render: (r) => <Badge s={r.success ? 'completed' : 'failed'}>{r.success ? 'Success' : 'Failed'}</Badge> }, { k: 'reason', label: 'Detail' }, { k: 'ip', label: 'IP' }, { k: 'suspicious', label: '', render: (r) => r.suspicious ? <Badge s="high">New location</Badge> : null }]} />
       </div>
+    </div>
+  );
+}
+
+
+// ───────────────────────── Excel import (old LUÉRIST web app) ─────────────────────────
+function Importer() {
+  const { reloadLookups, toast, nav, lookups } = useApp();
+  const { data: defaults } = useApi<any>('import/defaults');
+  const [file, setFile] = useState<File | null>(null);
+  const [ans, setAns] = useState<any>(null);
+  const [pv, setPv] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<any>(null);
+  const [agree, setAgree] = useState(false);
+  useEffect(() => { if (defaults && !ans) setAns(defaults); }, [defaults]); // eslint-disable-line
+  if (!ans) return <Loading />;
+  const send = async (path: string, extra: Record<string, string> = {}) => {
+    const fd = new FormData();
+    fd.append('file', file!);
+    fd.append('answers', JSON.stringify(ans));
+    for (const [k, x] of Object.entries(extra)) fd.append(k, x);
+    const res = await fetch(`/api/${path}`, { method: 'POST', body: fd, credentials: 'same-origin' });
+    const j = await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Failed');
+    return j.data;
+  };
+  const preview = async () => {
+    setBusy(true); setPv(null); setAgree(false);
+    try { setPv(await send('import/preview')); } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const runIt = async () => {
+    setBusy(true);
+    try { const r = await send('import/run'); setDone(r); reloadLookups(); toast('Import complete'); } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  const a = (k: string) => (e: any) => setAns({ ...ans, [k]: e?.target ? (e.target.type === 'number' ? (e.target.value === '' ? null : Number(e.target.value)) : e.target.value) : e });
+  const listEdit = (k: string, cols: { k: string; label: string; type?: string }[]) => (
+    <div>
+      {(ans[k] || []).map((row: any, i: number) => (
+        <div key={i} className="row" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
+          {cols.map((c) => <input key={c.k} style={{ width: c.type === 'number' ? 110 : c.k === 'title' || c.k === 'note' ? 260 : 140 }} type={c.type || 'text'} placeholder={c.label} value={row[c.k] ?? ''}
+            onChange={(e) => setAns({ ...ans, [k]: ans[k].map((x: any, j: number) => (j === i ? { ...x, [c.k]: c.type === 'number' ? Number(e.target.value) : e.target.value } : x)) })} />)}
+          <button className="link small" onClick={() => setAns({ ...ans, [k]: ans[k].filter((_: any, j: number) => j !== i) })}>remove</button>
+        </div>
+      ))}
+      <button className="btn sm" onClick={() => setAns({ ...ans, [k]: [...(ans[k] || []), {}] })}>+ Add</button>
+    </div>
+  );
+  if (done) return (
+    <div className="card card-pad">
+      <h3>✓ Import finished</h3>
+      <p className="muted">Everything was saved in one go. Check the numbers below, then correct anything from the normal screens.</p>
+      <div className="row mt"><button className="btn primary" onClick={() => nav('/')}>Open dashboard</button><button className="btn" onClick={() => nav('/purchase-orders')}>Orders</button><button className="btn" onClick={() => nav('/funding')}>Loan</button><button className="btn" onClick={() => nav('/accounts')}>Accounts</button></div>
+      <details className="mt"><summary>What was created ({done.log.length})</summary><ul className="small">{done.log.map((l: string, i: number) => <li key={i}>{l}</li>)}</ul></details>
+    </div>
+  );
+  return (
+    <div className="stack">
+      <div className="card card-pad">
+        <h3>1 · Choose the Excel export</h3>
+        <p className="small muted">Upload the full export from the old LUÉRIST web app (e.g. LUERIST_full_2026-12-14.xlsx). Nothing is saved until you press “Import now”, and the import runs all-or-nothing.</p>
+        <div className="row mt">
+          <label className="btn" style={{ cursor: 'pointer' }}>{file ? 'Change file' : 'Choose .xlsx'}<input type="file" hidden accept=".xlsx" onChange={(e) => { setFile(e.target.files?.[0] || null); setPv(null); }} /></label>
+          {file && <span className="small">{file.name} · {(file.size / 1024).toFixed(0)} KB</span>}
+        </div>
+      </div>
+      {file && (
+        <div className="card card-pad">
+          <h3>2 · Things the old app didn’t know</h3>
+          <p className="small muted">Pre-filled with your answers. Change anything before previewing.</p>
+          <div className="form three mt">
+            <Field label="Delete manufacturers I entered by hand (and their orders) first?" full><YesNo value={!!ans.delete_manufacturers} onChange={a('delete_manufacturers')} /></Field>
+            <Field label="Loan interest rate % (overrides Excel)"><input type="number" step="0.01" value={ans.interest_rate ?? ''} onChange={a('interest_rate')} /></Field>
+            <Field label="Money kept back by the lender was"><Select value={ans.loan_deduction_reason} onChange={a('loan_deduction_reason')} allowEmpty={false} options={[['previous_loan', 'Used to close an earlier business loan'], ['charges', 'Processing / other charges']]} /></Field>
+            <Field label="Note for that amount"><input value={ans.loan_deduction_note || ''} onChange={a('loan_deduction_note')} /></Field>
+            <Field label="Loan taken by"><input value={ans.loan_taken_by || ''} onChange={a('loan_taken_by')} /></Field>
+            <Field label="EMIs paid personally by (name as in Contacts)"><input value={ans.emi_paid_by || ''} onChange={a('emi_paid_by')} /></Field>
+            <Field label="EMI due dates already paid (comma separated)"><input value={(ans.emi_dates_paid || []).join(', ')} onChange={(e) => setAns({ ...ans, emi_dates_paid: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="2026-10-04, 2026-11-04" /></Field>
+            <Field label="Has the business already repaid those EMIs to that person?"><YesNo value={!!ans.emi_reimbursed} onChange={a('emi_reimbursed')} /></Field>
+            <Field label="Team members' payments were repaid from the bank the same day?"><YesNo value={!!ans.personal_payers_reimbursed} onChange={a('personal_payers_reimbursed')} /></Field>
+            <Field label="Transaction that bought the opening stock"><input value={ans.opening_stock_txn || ''} onChange={a('opening_stock_txn')} placeholder="TXN-000xx" /></Field>
+            <Field label="Opening stock kept at"><Select value={ans.opening_stock_location} onChange={a('opening_stock_location')} allowEmpty={false} options={(lookups?.locations || []).map((l: any) => [l.name, l.name])} /></Field>
+            <Field label="Packaging bought goes to"><Select value={ans.packaging_location} onChange={a('packaging_location')} allowEmpty={false} options={(lookups?.locations || []).map((l: any) => [l.name, l.name])} /></Field>
+            <Field label="Manufacturing orders status"><Select value={ans.manufacturing_status} onChange={a('manufacturing_status')} allowEmpty={false} options={['accepted', 'manufacturing_started', 'in_production', 'production_completed'].map((x) => [x, title(x)])} /></Field>
+            <Field label="Default GST % for products"><input type="number" value={ans.product_gst_rate ?? 18} onChange={a('product_gst_rate')} /></Field>
+            <Field label="Skip these transactions (IDs, comma separated)" full><input value={(ans.skip_txns || []).join(', ')} onChange={(e) => setAns({ ...ans, skip_txns: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></Field>
+            <Field label="Trading results (account name, date, profit, charges, note)" full>{listEdit('trading_results', [{ k: 'account', label: 'Account (as named in Excel)' }, { k: 'date', label: 'Date', type: 'date' }, { k: 'realized_pl', label: 'Profit', type: 'number' }, { k: 'charges', label: 'Charges', type: 'number' }, { k: 'note', label: 'Note' }])}</Field>
+            <Field label="Expenses paid from a trading account" full>{listEdit('account_expenses', [{ k: 'account', label: 'Account' }, { k: 'date', label: 'Date', type: 'date' }, { k: 'category', label: 'Category' }, { k: 'amount', label: 'Amount', type: 'number' }, { k: 'title', label: 'Title' }, { k: 'note', label: 'Note' }])}</Field>
+          </div>
+          <div className="row mt"><button className="btn primary" disabled={busy} onClick={preview}>{busy ? 'Reading…' : 'Preview import'}</button></div>
+        </div>
+      )}
+      {pv && (
+        <div className="card card-pad">
+          <h3>3 · Check and import</h3>
+          {pv.already_imported && <div className="warn-box">This exact file was already imported on {fdate(pv.already_imported.at)}. Importing again would double every entry — it will be refused.</div>}
+          <div className="grid g4 mt">
+            <Stat label="Into bank (loan)" value={inr(pv.totals.bank_in)} />
+            <Stat label="Out of bank" value={inr(pv.totals.bank_out)} />
+            <Stat hero label="Bank balance after import" value={inr(pv.totals.bank_net)} sub="If nothing else is entered" />
+            <Stat label="EMIs owed back to the payer" value={inr(pv.totals.emi_owed)} />
+          </div>
+          <h4 className="mt2">What will be created</h4>
+          <ul>{pv.steps.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
+          <h4 className="mt2">How the data is read</h4>
+          <ul className="small">{pv.assumptions.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul>
+          {pv.warnings.length > 0 && <><h4 className="mt2">Please check</h4><div className="warn-box small"><ul style={{ margin: 0 }}>{pv.warnings.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul></div></>}
+          {pv.skipped.length > 0 && <><h4 className="mt2">Not imported</h4><ul className="small muted">{pv.skipped.map((x: any, i: number) => <li key={i}>{x.id} · {x.what} — {x.reason}</li>)}</ul></>}
+          <h4 className="mt2">Manufacturing orders</h4>
+          <Table search={false} rows={pv.detail.orders} cols={[{ k: 'key', label: 'Old ID' }, { k: 'title', label: 'Order' }, { k: 'date', label: 'Date', render: (r) => fdate(r.date) },
+            { k: 'lines', label: 'Shades', render: (r) => r.lines.map((l: any) => `${l.shade || l.name} × ${l.qty}`).join(', ') }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'paid', label: 'Paid', money: true, sum: true }]} />
+          <label className="check mt2"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> I checked the preview. {ans.delete_manufacturers && pv.existing.manufacturers.length ? `Delete ${pv.existing.manufacturers.length} manufacturer(s) I entered and import the rest.` : 'Import the data.'}</label>
+          <div className="row mt"><button className="btn primary" disabled={busy || !agree || !!pv.already_imported} onClick={runIt}>{busy ? 'Importing…' : 'Import now'}</button></div>
+        </div>
+      )}
     </div>
   );
 }

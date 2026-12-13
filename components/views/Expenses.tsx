@@ -1,10 +1,11 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, title, Field, Select, YesNo, AccountPicker, PartyPicker, FileField, Files, Loading, today, r2, DocLinks, Seg, qs, Stat, inr0 } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, title, Field, Select, YesNo, AccountPicker, PartyPicker, FileField, Files, Loading, today, r2, DocLinks, Seg, qs, Stat, inr0, AddressInput } from '../ui';
 import { PaymentForm } from './Finance';
 
 const TRANSPORT_TYPES = ['Employee Travel', 'Founder / Management Travel', 'Manufacturer Transportation', 'Supplier Transportation', 'Product Delivery', 'Stock Transfer', 'Event Transportation', 'Influencer Product Shipment', 'Document Collection', 'Material Pickup', 'Other Business Transport'];
-const RELATED: [string, string][] = [['purchase_orders', 'Manufacturer / supplier order'], ['event', 'Event / stall'], ['influencer', 'Influencer collaboration'], ['documentation', 'Documentation'], ['meeting', 'Meeting / trip'], ['department', 'Department'], ['other', 'Other']];
+const RELATED: [string, string][] = [['purchase_orders', 'Manufacturer / supplier order'], ['events', 'Event / stall'], ['influencers', 'Influencer collaboration'], ['campaigns', 'Ad campaign'], ['technology', 'Website / software'], ['documents', 'Document'], ['compliance', 'Compliance / renewal'], ['meeting', 'Meeting / trip'], ['department', 'Department'], ['other', 'Other']];
+const RECORD_LINKS = ['events', 'influencers', 'campaigns', 'technology', 'documents', 'compliance'];
 
 export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
   const { lookups, can } = useApp();
@@ -17,6 +18,7 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
   const transport = v.category === 'Transport';
   const food = v.category === 'Food';
   const { data: pos } = useApi<any[]>(v.related_module === 'purchase_orders' ? 'purchase-orders' : null, [v.related_module]);
+  const { data: recs } = useApi<any[]>(RECORD_LINKS.includes(v.related_module) ? `records/${v.related_module}` : null, [v.related_module]);
   const autoAmount = transport ? r2(Number(v.details.freight || 0) + Number(v.details.loading || 0) + Number(v.details.other_charges || 0)) : food ? r2(Number(v.details.food_amount || 0) + Number(v.details.additional_charges || 0)) : 0;
   const amount = autoAmount || Number(v.amount || 0);
   const tax = v.tax_applicable ? (v.tax_amount !== undefined && v.tax_amount !== '' ? Number(v.tax_amount) : r2((amount * Number(v.tax_rate || 0)) / 100)) : 0;
@@ -48,8 +50,8 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
             <div className="legend">Transport details</div>
             <div className="form three">
               <Field label="Transport type"><Select value={v.details.transport_type} onChange={d('transport_type')} options={TRANSPORT_TYPES.map((t) => [t, t])} /></Field>
-              <Field label="Pickup location"><input value={v.details.pickup || ''} onChange={d('pickup')} /></Field>
-              <Field label="Destination"><input value={v.details.destination || ''} onChange={d('destination')} /></Field>
+              <Field label="Pickup location"><AddressInput value={v.details.pickup || v.details.from_location || ''} onChange={d('pickup')} /></Field>
+              <Field label="Destination"><AddressInput value={v.details.destination || v.details.to_location || ''} onChange={d('destination')} /></Field>
               <Field label="Transport mode"><Select value={v.details.mode} onChange={d('mode')} options={[['Road', 'Road'], ['Courier', 'Courier'], ['Rail', 'Rail'], ['Air', 'Air'], ['Cab / Auto', 'Cab / Auto'], ['Own vehicle', 'Own vehicle']]} /></Field>
               <Field label="Vehicle details"><input value={v.details.vehicle || ''} onChange={d('vehicle')} /></Field>
               <Field label="Courier / company"><input value={v.details.courier || ''} onChange={d('courier')} /></Field>
@@ -96,8 +98,10 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
         </Field>
         {v.related_module === 'purchase_orders' ? (
           <Field label="Order"><Select value={v.related_id} onChange={(x) => { const p = (pos || []).find((y) => String(y.id) === String(x)); setV({ ...v, related_id: x, purchase_order_id: x, related_label: p ? `${p.code} · ${p.party_name}` : '' }); }} options={(pos || []).map((p) => [p.id, `${p.code} · ${p.party_name}`])} /></Field>
+        ) : RECORD_LINKS.includes(v.related_module) ? (
+          <Field label="Record"><Select value={v.related_id} onChange={(x) => { const r = (recs || []).find((y) => String(y.id) === String(x)); setV({ ...v, related_id: x, related_label: r ? `${r.code} · ${r.title}` : '' }); }} options={(recs || []).map((r) => [r.id, `${r.code} · ${r.title}`])} /></Field>
         ) : v.related_module ? (
-          <Field label="Name / reference"><input value={v.related_label || ''} onChange={s('related_label')} placeholder="e.g. IILM Fest stall Dec 2026" /></Field>
+          <Field label="Name / reference"><input value={v.related_label || ''} onChange={s('related_label')} placeholder="e.g. College fest stall Dec 2026" /></Field>
         ) : <div />}
 
         <Field label="How is it paid?" full>
@@ -112,7 +116,7 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
         )}
         {v.pay_mode === 'personal' && (
           <div className="cond">
-            <Field label="Paid by" req hint="A reimbursement will be owed to this person"><PartyPicker value={v.paid_personally_by} onChange={(x) => setV({ ...v, paid_personally_by: x })} category={['wallet_holder', 'employee']} /></Field>
+            <Field label="Paid by" req hint="A reimbursement will be owed to this person"><PartyPicker value={v.paid_personally_by} onChange={(x) => setV({ ...v, paid_personally_by: x })} placeholder="Search person…" /></Field>
           </div>
         )}
         <Field label="Bill / receipt"><FileField value={v.bill_file_id} onChange={(id) => setV({ ...v, bill_file_id: id })} module={mod} /></Field>

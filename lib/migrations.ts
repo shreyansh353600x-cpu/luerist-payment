@@ -1,5 +1,8 @@
 // Database migrations for LUÉRIST ERP. Each entry runs once, in order, inside a transaction.
-export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
+import type { PoolClient } from 'pg';
+import { V2_GRANTS } from './rbac';
+
+export const MIGRATIONS: { version: number; name: string; sql: string; fn?: (c: PoolClient) => Promise<void> }[] = [
   {
     version: 1,
     name: 'core schema',
@@ -599,5 +602,188 @@ create table integration_log (
 
 
 `,
+  },
+  {
+    version: 2,
+    name: 'v2 modules: HR, payroll, events, influencers, campaigns, technology, documents, compliance, refunds, CRM, purchase requests, costing, tasks',
+    sql: `
+alter table parties add column if not exists deleted_at timestamptz;
+alter table purchase_orders add column if not exists deleted_at timestamptz;
+alter table purchase_orders add column if not exists revision int not null default 1;
+alter table sales_items add column if not exists returned_qty numeric(12,2) not null default 0;
+alter table funding_repayments add column if not exists paid_personally_by int references parties(id);
+alter table sales_orders add column if not exists returned_total numeric(14,2) not null default 0;
+
+create table if not exists records (
+  id serial primary key,
+  module text not null,
+  code text unique not null,
+  title text not null,
+  status text not null default 'draft',
+  party_id int references parties(id),
+  user_id int references users(id),
+  start_date date, end_date date, due_date date,
+  amount numeric(14,2),
+  data jsonb not null default '{}',
+  files int[] not null default '{}',
+  approval_id int,
+  deleted_at timestamptz,
+  created_by int, created_at timestamptz default now(),
+  updated_by int, updated_at timestamptz default now()
+);
+create index if not exists records_module_idx on records (module, status);
+create index if not exists records_party_idx on records (party_id);
+create index if not exists records_user_idx on records (user_id);
+
+create table if not exists employees (
+  id serial primary key,
+  code text unique not null,
+  user_id int unique references users(id),
+  party_id int references parties(id),
+  full_name text not null,
+  photo_file_id int,
+  phone text, email text, address text, city text, state text, pincode text,
+  department text, designation text,
+  reporting_manager_id int references employees(id),
+  joining_date date,
+  employment_type text not null default 'full_time',
+  salary_type text not null default 'monthly',
+  fixed_salary numeric(14,2) not null default 0,
+  salary_frequency text not null default 'monthly',
+  work_location text,
+  status text not null default 'active',
+  leave_quota jsonb not null default '{}',
+  documents int[] not null default '{}',
+  bank_details text,
+  notes text,
+  exit_date date,
+  created_by int, created_at timestamptz default now(), updated_at timestamptz default now()
+);
+
+create table if not exists attendance (
+  id serial primary key,
+  employee_id int not null references employees(id),
+  day date not null,
+  check_in timestamptz, check_out timestamptz,
+  status text not null default 'present',
+  minutes int,
+  late boolean not null default false,
+  source text not null default 'self',
+  note text,
+  correction jsonb,
+  updated_by int, updated_at timestamptz default now(),
+  unique (employee_id, day)
+);
+
+create table if not exists leave_requests (
+  id serial primary key,
+  code text unique not null,
+  employee_id int not null references employees(id),
+  leave_type text not null,
+  start_date date not null, end_date date not null,
+  days numeric(5,1) not null,
+  half_day boolean not null default false,
+  reason text, file_id int,
+  status text not null default 'pending',
+  decided_by int, decided_at timestamptz, decision_note text,
+  created_at timestamptz default now()
+);
+
+create table if not exists holidays (
+  id serial primary key,
+  day date unique not null,
+  name text not null,
+  type text not null default 'public'
+);
+
+create table if not exists payroll_runs (
+  id serial primary key,
+  code text unique not null,
+  period text not null,
+  status text not null default 'draft',
+  gross numeric(14,2) not null default 0,
+  net numeric(14,2) not null default 0,
+  approval_id int, journal_entry_id bigint,
+  notes text,
+  created_by int, created_at timestamptz default now(),
+  unique (period)
+);
+
+create table if not exists payslips (
+  id serial primary key,
+  run_id int not null references payroll_runs(id),
+  employee_id int not null references employees(id),
+  working_days numeric(5,1) not null default 0,
+  payable_days numeric(5,1) not null default 0,
+  lop_days numeric(5,1) not null default 0,
+  fixed numeric(14,2) not null default 0,
+  earned numeric(14,2) not null default 0,
+  allowances numeric(14,2) not null default 0,
+  bonus numeric(14,2) not null default 0,
+  incentives numeric(14,2) not null default 0,
+  deductions numeric(14,2) not null default 0,
+  statutory numeric(14,2) not null default 0,
+  advance_recovery numeric(14,2) not null default 0,
+  gross numeric(14,2) not null default 0,
+  net numeric(14,2) not null default 0,
+  status text not null default 'unpaid',
+  notes text,
+  unique (run_id, employee_id)
+);
+
+create table if not exists geo_cache (key text primary key, value jsonb not null, created_at timestamptz default now());
+`,
+    fn: async (c) => {
+      const accounts: [string, string, string, string][] = [
+        ['1310', 'Employee Advances', 'asset', 'employee_advance'],
+        ['2300', 'Salary Payable', 'liability', 'salary_payable'],
+        ['2310', 'Statutory Dues Payable (PF / ESI / TDS)', 'liability', 'statutory_payable'],
+        ['5020', 'Settlement Losses & Write-offs', 'expense', 'settlement_loss'],
+        ['6140', 'Rent & Office', 'expense', 'expense'],
+        ['6150', 'Samples', 'expense', 'expense'],
+        ['6160', 'Design & Creative', 'expense', 'expense'],
+        ['6170', 'Trademark & Branding', 'expense', 'expense'],
+        ['6180', 'Storage & Warehousing', 'expense', 'expense'],
+        ['6190', 'Salaries & Wages', 'expense', 'salaries'],
+      ];
+      for (const [code, name, type, subtype] of accounts) {
+        await c.query(`insert into accounts(code, name, type, subtype, is_system) values ($1,$2,$3,$4,true) on conflict (code) do nothing`, [code, name, type, subtype]);
+      }
+      const cats = [
+        { name: 'Rent & Office', account: '6140', cls: 'operating' },
+        { name: 'Samples', account: '6150', cls: 'operating' },
+        { name: 'Design & Creative', account: '6160', cls: 'operating' },
+        { name: 'Trademark & Branding', account: '6170', cls: 'operating' },
+        { name: 'Storage & Warehousing', account: '6180', cls: 'operating' },
+        { name: 'Salaries & Wages', account: '6190', cls: 'operating' },
+        { name: 'Event Helpers', account: '6070', cls: 'operating' },
+        { name: 'Printing & Labelling', account: '6000', cls: 'operating' },
+        { name: 'Security Deposit (refundable)', account: '1300', cls: 'asset' },
+      ];
+      const r = await c.query(`select value from settings where key = 'expense_categories'`);
+      const cur: any[] = r.rows[0]?.value || [];
+      for (const x of cats) if (!cur.find((y) => y.name.toLowerCase() === x.name.toLowerCase())) cur.push(x);
+      await c.query(`insert into settings(key, value) values ('expense_categories', $1) on conflict (key) do update set value = $1`, [JSON.stringify(cur)]);
+      await c.query(`insert into settings(key, value) values ('hr', $1) on conflict (key) do nothing`, [JSON.stringify({
+        leave_types: [{ key: 'casual', name: 'Casual leave', quota: 12, paid: true }, { key: 'sick', name: 'Sick leave', quota: 6, paid: true }, { key: 'unpaid', name: 'Unpaid leave', quota: 0, paid: false }],
+        office_start: '10:00', late_after_minutes: 15, weekly_off: [0],
+      })]);
+      for (const [roleKey, grants] of Object.entries(V2_GRANTS)) {
+        const role = await c.query(`select id from roles where key = $1`, [roleKey]);
+        if (!role.rowCount) continue;
+        for (const [mod, acts] of Object.entries(grants)) {
+          for (const a of acts) await c.query(`insert into role_permissions(role_id, module, action) values ($1,$2,$3) on conflict do nothing`, [role.rows[0].id, mod, a]);
+        }
+      }
+      const rules: [string, string, number, string][] = [
+        ['purchase_request', 'Purchase request', 0, 'super_admin'],
+        ['payroll', 'Payroll run', 0, 'finance_admin'],
+        ['refund', 'Refund', 0, 'finance_admin'],
+        ['influencer_collab', 'Influencer collaboration', 10000, 'super_admin'],
+      ];
+      for (const [type, label, threshold, role] of rules) {
+        await c.query(`insert into approval_rules(type, label, threshold, approver_role) values ($1,$2,$3,$4) on conflict (type) do nothing`, [type, label, threshold, role]);
+      }
+    },
   },
 ];

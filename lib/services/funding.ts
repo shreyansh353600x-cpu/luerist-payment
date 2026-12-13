@@ -87,7 +87,12 @@ export async function createFunding(ctx: Ctx, b: any) {
       liabilitySubtype = 'loan';
       lines.push({ account_id: acc.id, debit: disbursed, memo: 'Loan disbursed' });
       const deducted = r2(sanctioned - disbursed);
-      if (deducted > 0) lines.push({ account_id: await acctByCode('6230', c), debit: deducted, memo: 'Charges deducted from disbursement' });
+      if (deducted > 0) {
+        // money kept back by the lender: processing charges are an expense; money used to close an earlier business loan clears that old (opening) liability
+        if (b.deduction_reason === 'previous_loan') lines.push({ account_id: await acct('opening_equity', c), debit: deducted, memo: b.deduction_note || 'Earlier business loan closed from this disbursement' });
+        else lines.push({ account_id: await acctByCode('6230', c), debit: deducted, memo: b.deduction_note || 'Charges deducted from disbursement' });
+        Object.assign(d, { deducted_amount: deducted, deduction_reason: b.deduction_reason || 'charges', deduction_note: b.deduction_note || null });
+      }
       lines.push({ account_id: await acct('loan', c), party_id: partyId, credit: sanctioned });
       (b as any).__schedule = sched.rows;
     } else if (kind === 'borrowing') {
@@ -193,7 +198,7 @@ export async function getFunding(ctx: Ctx, id: number) {
     ...s, display_status: scheduleStatus(s, t), pending: r2(Math.max(0, Number(s.emi) - Number(s.paid_amount))),
   }));
   const repayments = await q<any>(
-    `select r.*, a.name as account_name, je.txn_no from funding_repayments r left join accounts a on a.id = r.paid_from_account_id
+    `select r.*, coalesce(a.name, 'Paid personally by ' || pp.name) as account_name, je.txn_no from funding_repayments r left join accounts a on a.id = r.paid_from_account_id left join parties pp on pp.id = r.paid_personally_by
      left join journal_entries je on je.id = r.journal_entry_id where r.funding_id = $1 order by r.pay_date desc, r.id desc`,
     [id],
   );
@@ -217,7 +222,9 @@ export async function repayFunding(ctx: Ctx, id: number, b: any) {
     if (!f) throw notFound('Funding record');
     if (f.status !== 'active') throw bad(`This ${f.kind} is ${f.status}`);
     if (!f.liability_account_id) throw bad('This funding is capital/grant — it has no repayment');
-    const acc = await moneyAccount(b.paid_from_account_id, c);
+    const personal = b.paid_personally_by ? await one<any>(`select id, name from parties where id = $1 and deleted_at is null`, [Number(b.paid_personally_by)], c) : null;
+    if (b.paid_personally_by && !personal) throw bad('Choose who paid from their own money');
+    const acc = personal ? null : await moneyAccount(b.paid_from_account_id, c);
     const kind = b.kind || (f.kind === 'loan' ? 'emi' : 'repayment');
     const charges = money(b.charges || 0, 'charges', true);
     let principal = 0;
@@ -264,16 +271,19 @@ export async function repayFunding(ctx: Ctx, id: number, b: any) {
     const total = r2(principal + interest + charges);
     const code = await nextCode('RP', c, { fy: true, date });
     const r = await one<any>(
-      `insert into funding_repayments(code, funding_id, schedule_id, pay_date, amount, principal, interest, charges, paid_from_account_id, mode, reference, kind, allocation, notes, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
-      [code, id, b.schedule_id || null, date, total, principal, interest, charges, acc.id, b.mode || null, b.reference || null, kind, JSON.stringify(allocation), b.notes || null, ctx.user.id],
+      `insert into funding_repayments(code, funding_id, schedule_id, pay_date, amount, principal, interest, charges, paid_from_account_id, paid_personally_by, mode, reference, kind, allocation, notes, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,
+      [code, id, b.schedule_id || null, date, total, principal, interest, charges, acc?.id || null, personal?.id || null, b.mode || null, b.reference || null, kind, JSON.stringify(allocation), b.notes || null, ctx.user.id],
       c,
     );
-    const lines: any[] = [{ account_id: acc.id, credit: total }];
+    // paid by a person from their own money → the business owes that person (reimbursement payable)
+    const lines: any[] = [personal
+      ? { account_id: await acct('reimb_payable', c), party_id: personal.id, credit: total, memo: `Paid personally by ${personal.name}` }
+      : { account_id: acc!.id, credit: total }];
     if (principal > 0) lines.push({ account_id: f.liability_account_id, party_id: f.party_id, debit: principal, memo: 'Principal' });
     if (interest > 0) lines.push({ account_id: await acctByCode('6200', c), debit: interest, memo: 'Interest' });
     if (charges > 0) lines.push({ account_id: await acct('bank_charges', c), debit: charges, memo: 'Charges' });
-    const je = await post(c, ctx, { date, narration: `${kind === 'foreclosure' ? 'Foreclosure' : 'Repayment'} ${code} for ${f.code}`, module: 'funding', type: 'funding_repayment', id: r.id, lines });
+    const je = await post(c, ctx, { date, narration: `${kind === 'foreclosure' ? 'Foreclosure' : 'Repayment'} ${code} for ${f.code}${personal ? ' · paid personally by ' + personal.name : ''}`, module: 'funding', type: 'funding_repayment', id: r.id, lines });
     await c.query(`update funding_repayments set journal_entry_id = $2 where id = $1`, [r.id, je.id]);
     if (r2(outstanding - principal) <= 0.5) await c.query(`update funding_sources set status = 'closed' where id = $1`, [id]);
     await audit(ctx, 'repay', 'funding', 'funding', f.code, null, { ...r, txn: je.txn_no }, null, c);

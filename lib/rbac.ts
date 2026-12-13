@@ -28,7 +28,25 @@ export const MODULES: { key: string; label: string; group: string }[] = [
   { key: 'roles', label: 'Roles & Permissions', group: 'Administration' },
   { key: 'settings', label: 'Settings', group: 'Administration' },
   { key: 'audit', label: 'Audit Logs', group: 'Administration' },
+  { key: 'employees', label: 'Employees', group: 'HR' },
+  { key: 'attendance', label: 'Attendance', group: 'HR' },
+  { key: 'leaves', label: 'Leaves & Holidays', group: 'HR' },
+  { key: 'payroll', label: 'Payroll', group: 'HR' },
+  { key: 'tasks', label: 'Tasks & Projects', group: 'HR' },
+  { key: 'events', label: 'Stalls, Events & Exhibitions', group: 'Marketing' },
+  { key: 'influencers', label: 'Influencers & Creators', group: 'Marketing' },
+  { key: 'campaigns', label: 'Advertising Campaigns', group: 'Marketing' },
+  { key: 'crm', label: 'Customers & Support (CRM)', group: 'Sales' },
+  { key: 'refunds', label: 'Refunds, Returns & Exchanges', group: 'Sales' },
+  { key: 'purchase_requests', label: 'Purchase Requests & Quotations', group: 'Operations' },
+  { key: 'costing', label: 'Product Costing', group: 'Operations' },
+  { key: 'technology', label: 'Website & Technology', group: 'Administration' },
+  { key: 'documents', label: 'Documents', group: 'Administration' },
+  { key: 'compliance', label: 'Compliance & Renewals', group: 'Administration' },
 ];
+
+/** Grants for the modules added in v2, per role (merged into DEFAULT_ROLES and applied to existing databases). */
+export const V2_GRANTS: Record<string, Record<string, Action[]>> = {};
 
 const ALL: Action[] = [...ACTIONS];
 const VIEW: Action[] = ['view'];
@@ -37,6 +55,19 @@ const WORK: Action[] = ['view', 'create', 'edit', 'submit', 'cancel', 'export'];
 const FULL: Action[] = ['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export'];
 
 type Grant = Record<string, Action[]>;
+const V2_MODULES = ['employees', 'attendance', 'leaves', 'payroll', 'tasks', 'events', 'influencers', 'campaigns', 'crm', 'refunds', 'purchase_requests', 'costing', 'technology', 'documents', 'compliance'];
+const ALL_V2 = (a: Action[], except: string[] = []) => Object.fromEntries(V2_MODULES.filter((m) => !except.includes(m)).map((m) => [m, a]));
+Object.assign(V2_GRANTS, {
+  admin: ALL_V2(['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export']),
+  finance_admin: { payroll: ['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export'], refunds: ['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export'], technology: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], documents: ['view', 'create', 'edit', 'export'], compliance: ['view', 'create', 'edit', 'export'], costing: ['view', 'export'], events: ['view'], influencers: ['view'], campaigns: ['view'], purchase_requests: ['view', 'approve', 'reject'], crm: ['view'], employees: ['view'] },
+  operations_admin: { purchase_requests: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], events: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], costing: ['view'], documents: ['view', 'create', 'edit'], compliance: ['view'], tasks: ['view', 'create', 'edit', 'submit', 'cancel'], refunds: ['view', 'create', 'submit'] },
+  hr_admin: { employees: ['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export', 'manage'], attendance: ['view', 'create', 'edit', 'approve', 'reject', 'export'], leaves: ['view', 'create', 'edit', 'approve', 'reject', 'cancel', 'export', 'manage'], payroll: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], tasks: ['view', 'create', 'edit', 'submit', 'approve', 'reject', 'cancel', 'export'], documents: ['view', 'create', 'edit'], compliance: ['view'] },
+  inventory_manager: { costing: ['view'], purchase_requests: ['view', 'create', 'edit', 'submit'], events: ['view'], tasks: ['view'] },
+  marketing_manager: { events: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], influencers: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], campaigns: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], tasks: ['view', 'create', 'edit', 'submit'], crm: ['view'], documents: ['view'], costing: ['view'] },
+  sales_manager: { crm: ['view', 'create', 'edit', 'submit', 'cancel', 'export'], refunds: ['view', 'create', 'edit', 'submit', 'cancel'], events: ['view'], costing: ['view'] },
+  accountant: { payroll: ['view', 'export'], refunds: ['view', 'export'], technology: ['view'], documents: ['view'], costing: ['view', 'export'] },
+  auditor: ALL_V2(['view', 'export']),
+});
 
 function every(actions: Action[], except: string[] = []): Grant {
   const g: Grant = {};
@@ -108,4 +139,10 @@ export function permsFromRows(rows: { module: string; action: string }[]): Perms
   const p: Perms = {};
   for (const r of rows) (p[r.module] ||= new Set()).add(r.action);
   return p;
+}
+
+for (const r of DEFAULT_ROLES) {
+  if (r.key === 'super_admin') continue;
+  const extra = V2_GRANTS[r.key];
+  if (extra) for (const [m, a] of Object.entries(extra)) r.grants[m] = a;
 }

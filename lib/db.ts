@@ -1,4 +1,5 @@
 import { Pool, PoolClient, types } from 'pg';
+import { AsyncLocalStorage } from 'async_hooks';
 
 // numeric -> number, bigint -> number, date -> 'YYYY-MM-DD' string
 types.setTypeParser(1700, (v) => (v === null ? null : parseFloat(v)));
@@ -38,8 +39,12 @@ export function pool(): Pool {
 
 export type Q = { query: (text: string, params?: any[]) => Promise<any> };
 
+// A shared transaction lets a long multi-step job (the Excel import) run every service call on one connection,
+// so the whole job commits or rolls back together. Outside sharedTx nothing changes.
+const shared = new AsyncLocalStorage<{ c: PoolClient; depth: number }>();
+
 export async function q<T = any>(text: string, params: any[] = [], c?: Q): Promise<T[]> {
-  const r = await (c || pool()).query(text, params);
+  const r = await (c || shared.getStore()?.c || pool()).query(text, params);
   return r.rows as T[];
 }
 
@@ -49,10 +54,39 @@ export async function one<T = any>(text: string, params: any[] = [], c?: Q): Pro
 }
 
 export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const st = shared.getStore();
+  if (st) {
+    const sp = `sp_${++st.depth}`;
+    await st.c.query(`savepoint ${sp}`);
+    try {
+      const out = await fn(st.c);
+      await st.c.query(`release savepoint ${sp}`);
+      return out;
+    } catch (e) {
+      try { await st.c.query(`rollback to savepoint ${sp}`); } catch {}
+      throw e;
+    }
+  }
   const c = await pool().connect();
   try {
     await c.query('BEGIN');
     const out = await fn(c);
+    await c.query('COMMIT');
+    return out;
+  } catch (e) {
+    try { await c.query('ROLLBACK'); } catch {}
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+export async function sharedTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  if (shared.getStore()) throw new Error('sharedTx cannot be nested');
+  const c = await pool().connect();
+  try {
+    await c.query('BEGIN');
+    const out = await shared.run({ c, depth: 0 }, () => fn(c));
     await c.query('COMMIT');
     return out;
   } catch (e) {

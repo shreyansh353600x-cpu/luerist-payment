@@ -73,9 +73,15 @@ function FundingForm({ onClose }: { onClose: () => void }) {
         {loan && <Field label="Loan taken by"><input value={v.taken_by || ''} onChange={s('taken_by')} /></Field>}
         {loan && <Field label="Loan type"><Select value={v.loan_type} onChange={s('loan_type')} options={[['business', 'Business loan'], ['mudra', 'MUDRA'], ['personal', 'Personal loan'], ['od', 'Overdraft / CC'], ['other', 'Other']]} /></Field>}
         {loan && <Field label="Sanctioned amount" req><input type="number" value={v.sanctioned_amount || ''} onChange={s('sanctioned_amount')} /></Field>}
-        <Field label={loan ? 'Actual disbursed amount' : 'Amount'} req hint={loan && v.sanctioned_amount && v.amount ? `Deducted at disbursement: ${inr(Number(v.sanctioned_amount) - Number(v.amount))} (booked as finance charges)` : undefined}>
+        <Field label={loan ? 'Amount that reached the account' : 'Amount'} req hint={loan && v.sanctioned_amount && v.amount && Number(v.sanctioned_amount) > Number(v.amount) ? `Kept back by the lender: ${inr(Number(v.sanctioned_amount) - Number(v.amount))}` : undefined}>
           <input type="number" value={v.amount || ''} onChange={s('amount')} />
         </Field>
+        {loan && Number(v.sanctioned_amount) > Number(v.amount || 0) && Number(v.amount) > 0 && (
+          <>
+            <Field label="What was the kept-back amount?"><Select value={v.deduction_reason || 'charges'} onChange={s('deduction_reason')} allowEmpty={false} options={[['charges', 'Processing / other charges (expense)'], ['previous_loan', 'Used to close an earlier business loan (DD)']]} /></Field>
+            <Field label="Note"><input value={v.deduction_note || ''} onChange={s('deduction_note')} placeholder="e.g. Paid by DD to close the old loan" /></Field>
+          </>
+        )}
         <Field label="Received date" req><input type="date" value={v.received_date} onChange={s('received_date')} /></Field>
         <Field label="Purpose"><input value={v.purpose || ''} onChange={s('purpose')} /></Field>
         {loan && (
@@ -195,7 +201,10 @@ function RepayDrawer({ f, init, onClose, onDone }: any) {
         {fore && <Field label="Outstanding principal"><input readOnly value={inr(f.outstanding_principal)} /></Field>}
         {(fore || f.kind !== 'loan') && <Field label={fore ? 'Interest for the broken period' : 'Of which interest'}><input type="number" value={v.interest || ''} onChange={s('interest')} /></Field>}
         <Field label="Charges / penalty"><input type="number" value={v.charges || ''} onChange={s('charges')} /></Field>
-        <Field label="Paid from" req><AccountPicker value={v.paid_from_account_id} onChange={s('paid_from_account_id')} /></Field>
+        <Field label="Who paid?" full><Seg opts={[['account', 'From a LUÉRIST account'], ['personal', 'Someone paid from their own money']]} on={v.paid_personally_by !== undefined ? 'personal' : 'account'} set={(x) => setV(x === 'personal' ? { ...v, paid_personally_by: v.paid_personally_by || '', paid_from_account_id: undefined } : { ...v, paid_personally_by: undefined })} /></Field>
+        {v.paid_personally_by === undefined
+          ? <Field label="Paid from" req><AccountPicker value={v.paid_from_account_id} onChange={s('paid_from_account_id')} /></Field>
+          : <Field label="Paid by" req hint="LUÉRIST will owe this amount back to them (Reimbursements)"><PartyPicker value={v.paid_personally_by} onChange={(x) => setV({ ...v, paid_personally_by: x })} placeholder="Search person…" /></Field>}
         <Field label="Payment date" req><input type="date" value={v.pay_date} onChange={s('pay_date')} /></Field>
         <Field label="Mode"><Select value={v.mode} onChange={s('mode')} options={[['NEFT', 'NEFT'], ['IMPS', 'IMPS'], ['UPI', 'UPI'], ['Auto-debit', 'Auto-debit'], ['Cash', 'Cash'], ['Cheque', 'Cheque']]} /></Field>
         <Field label="Reference / UTR"><input value={v.reference || ''} onChange={s('reference')} /></Field>

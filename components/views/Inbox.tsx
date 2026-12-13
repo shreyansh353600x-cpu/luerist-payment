@@ -33,6 +33,8 @@ function RecordView({ a }: { a: any }) {
   if (a.record_type === 'purchase_order') {
     return (
       <div className="stack">
+        {a.payload?.restore_status && <div className="warn-box small">Revision {a.payload.revision} of an order that was already <b>{title(a.payload.restore_status)}</b>. Total {inr(a.payload.previous_total)} → <b>{inr(r.total)}</b>. Approving keeps it as {title(a.payload.restore_status)}; rejecting restores the previous version.</div>}
+        {a.payload?.snapshot?.items && <div className="small muted">Before: {a.payload.snapshot.items.map((i: any) => `${i.product_name}${i.shade ? ' – ' + i.shade : ''} ${Number(i.quantity)} × ${inr(i.unit_price)}`).join(' · ')}</div>}
         <KV items={[['Party', r.party_name], ['Order type', title(r.order_type)], ['Order date', fdate(r.order_date)], ['Expected delivery', fdate(r.expected_delivery)], ['Payment due', fdate(r.payment_due_date)], ['Transport by', r.transport_responsibility], ['GST', r.gst_applicable ? `${r.gst_rate}% · ${inr(r.gst_amount)}` : 'Not applicable'], ['Advance agreed', inr(r.advance_amount)], ['Total', <b key="t">{inr(r.total)}</b>]]} />
         <div className="card"><Table search={false} rows={r.items} cols={[{ k: 'product_name', label: 'Product', render: (i) => `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` }, { k: 'moq', label: 'MOQ', num: true }, { k: 'quantity', label: 'Qty', num: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true }]} /></div>
         {(r.materials || []).length > 0 && <div className="small"><b>Materials:</b> {r.materials.map((m: any) => `${m.material} → ${title(m.provider)}`).join(' · ')}</div>}
@@ -56,6 +58,20 @@ function RecordView({ a }: { a: any }) {
     );
   }
   if (a.record_type === 'party') return <KV items={[['Wallet holder', r.name], ['Current wallet balance', inr(r.balance)], ['Requested', inr(a.amount)]]} />;
+  if (a.record_type === 'payroll_run') return (
+    <div className="card"><Table search={false} rows={r.payslips} cols={[{ k: 'full_name', label: 'Employee' }, { k: 'payable_days', label: 'Paid days', render: (p) => `${p.payable_days}/${p.working_days}` }, { k: 'gross', label: 'Gross', money: true, sum: true }, { k: 'net', label: 'Net', money: true, sum: true }]} /></div>
+  );
+  if (['purchase_requests', 'influencers', 'refunds'].includes(a.record_type)) {
+    const d = r.data || {};
+    if (a.record_type === 'purchase_requests') return (
+      <div className="stack">
+        <KV items={[['Item', r.title], ['Quantity', `${d.qty} ${d.unit || ''}`], ['Expected price', inr(d.expected_price)], ['Estimate', inr(r.amount)], ['Needed by', fdate(r.due_date)], ['Purpose', d.purpose]]} />
+        {r.summary?.quotes?.length > 0 && <div className="card"><Table search={false} rows={r.summary.quotes} cols={[{ k: 'party_name', label: 'Quote from' }, { k: 'unit_price', label: 'Unit price', money: true }, { k: 'total', label: 'Total', money: true }, { k: 'lead_time', label: 'Lead time' }]} /></div>}
+      </div>
+    );
+    if (a.record_type === 'influencers') return <KV items={[['Influencer', r.party_name], ['Collaboration', r.title], ['Type', title(d.collab_type)], ['Cash amount', inr(r.amount)], ['Products', (d.products || []).length ? `${d.products.length} product line(s)` : '—'], ['Deliverables', (d.deliverables || []).map((x: any) => `${x.qty || 1}× ${x.type}`).join(', ')], ['Post by', fdate(r.due_date)], ['Notes', d.notes]]} />;
+    return <KV items={[['Refund type', title(d.refund_type)], ['Party', r.party_name], ['Original amount', inr(d.original_amount)], ['Requested', inr(d.requested_amount)], ['Approve', inr(r.amount)], ['Related', d.purchase_order_id || d.sale_ref || d.expense_ref], ['Reason', d.reason]]} />;
+  }
   if (a.record_type === 'manual_journal') return (
     <div className="card"><Table search={false} rows={r.lines} cols={[{ k: 'account', label: 'Account', render: (l) => `${l.account?.code} · ${l.account?.name}` }, { k: 'debit', label: 'Debit', money: true, sum: true }, { k: 'credit', label: 'Credit', money: true, sum: true }, { k: 'memo', label: 'Memo' }]} /></div>
   );

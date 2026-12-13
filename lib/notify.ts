@@ -106,7 +106,7 @@ export async function refreshAlerts(force = false) {
     `select po.id, po.code, po.total, po.payment_due_date, p.name,
        coalesce((select sum(amount) from payments x where x.against_type='purchase_order' and x.against_id=po.id and x.status='completed'),0) as paid
      from purchase_orders po join parties p on p.id = po.party_id
-     where po.payment_due_date is not null and po.payment_due_date <= $1 and po.status not in ('draft','cancelled','rejected','completed')`,
+     where po.deleted_at is null and po.payment_due_date is not null and po.payment_due_date <= $1 and po.status not in ('draft','cancelled','rejected','completed')`,
     [addDays(t, payDays)],
   );
   for (const p of pos) {
@@ -123,7 +123,7 @@ export async function refreshAlerts(force = false) {
   // Orders running late
   const late = await q<any>(
     `select po.id, po.code, po.expected_delivery, p.name from purchase_orders po join parties p on p.id = po.party_id
-     where po.expected_delivery < $1 and po.status in ('approved','sent','accepted','manufacturing_started','in_production','production_completed','ready_for_dispatch','dispatched','partially_dispatched')`,
+     where po.deleted_at is null and po.expected_delivery < $1 and po.status in ('approved','sent','accepted','manufacturing_started','in_production','production_completed','ready_for_dispatch','dispatched','partially_dispatched')`,
     [t],
   );
   for (const p of late) {
@@ -164,5 +164,47 @@ export async function refreshAlerts(force = false) {
       module: 'inventory', record_id: String(b.id), link: `/inventory?tab=batches`, priority: expired ? 'high' : 'medium',
       dedupe_key: `exp:${b.id}:${expired ? 'x' : 'n'}`,
     });
+  }
+
+  // Renewals, compliance, expiring documents, deadlines and upcoming events (record modules)
+  const recs = await q<any>(
+    `select r.id, r.module, r.code, r.title, r.status, r.due_date, r.start_date, r.user_id, r.amount, r.data->>'reminder_days' as rd, p.name as party_name
+     from records r left join parties p on p.id = r.party_id
+     where r.deleted_at is null and (
+       (r.module in ('technology','compliance','documents') and r.due_date is not null and r.status not in ('cancelled','not_applicable','superseded','renewed') and r.due_date <= $1::date + 30)
+       or (r.module = 'tasks' and r.due_date is not null and r.due_date < $1 and r.status not in ('completed','cancelled'))
+       or (r.module = 'influencers' and r.due_date is not null and r.due_date <= $1::date + 2 and r.status not in ('completed','cancelled','content_published'))
+       or (r.module = 'events' and r.start_date between $1 and $1::date + 3 and r.status not in ('cancelled','completed'))
+     )`,
+    [t],
+  );
+  const audience: Record<string, number[]> = {};
+  const who = async (perm: string) => (audience[perm] ??= await usersWithPerm(perm, 'view'));
+  for (const r of recs) {
+    const days = r.due_date ? Math.round((Date.parse(r.due_date) - Date.parse(t)) / 864e5) : null;
+    if (['technology', 'compliance', 'documents'].includes(r.module)) {
+      const before = Number(r.rd || (r.module === 'compliance' ? 15 : r.module === 'documents' ? 30 : cfg?.renewal_days_before ?? 7));
+      if (days! > before) continue;
+      const label = r.module === 'technology' ? 'Renewal' : r.module === 'compliance' ? 'Compliance due' : 'Document expiry';
+      await notify(null as any, [...(await who(r.module)), ...(r.user_id ? [r.user_id] : [])], {
+        category: 'renewal', title: `${label}${days! < 0 ? ' overdue' : days === 0 ? ' today' : ` in ${days} day(s)`}: ${r.title}`,
+        body: `${r.code}${r.amount ? ' · ₹' + Number(r.amount).toLocaleString('en-IN') : ''} · ${r.due_date}`, module: r.module, record_id: String(r.id), link: `/${r.module}?open=${r.id}`,
+        priority: days! <= 0 ? 'high' : 'medium', action_required: true, dedupe_key: `ren:${r.id}:${r.due_date}:${days! < 0 ? 'o' : days! <= 1 ? '1' : 'w'}`,
+      });
+    } else if (r.module === 'tasks') {
+      await notify(null as any, r.user_id ? [r.user_id] : [], {
+        category: 'task', title: `Overdue task: ${r.title}`, body: `Deadline was ${r.due_date}`, module: 'tasks', record_id: String(r.id), link: '/my?tab=tasks', priority: 'high', dedupe_key: `task-late:${r.id}:${r.due_date}`,
+      });
+    } else if (r.module === 'influencers') {
+      await notify(null as any, await who('influencers'), {
+        category: 'influencer', title: `Posting deadline ${days! < 0 ? 'missed' : days === 0 ? 'today' : 'in ' + days + ' day(s)'}: ${r.title}`, body: `${r.party_name || ''} · ${r.due_date}`,
+        module: 'influencers', record_id: String(r.id), link: `/influencers?open=${r.id}`, priority: days! < 0 ? 'high' : 'medium', dedupe_key: `inf:${r.id}:${r.due_date}:${days! < 0 ? 'o' : 'd'}`,
+      });
+    } else if (r.module === 'events') {
+      await notify(null as any, await who('events'), {
+        category: 'event', title: `Event coming up: ${r.title}`, body: `Starts ${r.start_date} — check stock, transport and helpers`, module: 'events', record_id: String(r.id), link: `/events?open=${r.id}`,
+        priority: 'medium', dedupe_key: `evt:${r.id}:${r.start_date}`,
+      });
+    }
   }
 }

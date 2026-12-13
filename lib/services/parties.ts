@@ -7,11 +7,11 @@ export const PARTY_CATEGORIES: Record<string, { prefix: string; module: string; 
   manufacturer: { prefix: 'MFR', module: 'manufacturers', label: 'Manufacturer', role: 'manufacturer' },
   supplier: { prefix: 'SUP', module: 'suppliers', label: 'Supplier', role: 'supplier' },
   wallet_holder: { prefix: 'WH', module: 'wallets', label: 'Wallet Holder', role: 'wallet_holder' },
-  employee: { prefix: 'EMP', module: 'contacts', label: 'Employee' },
-  influencer: { prefix: 'INF', module: 'contacts', label: 'Influencer' },
-  customer: { prefix: 'CUS', module: 'contacts', label: 'Customer' },
+  employee: { prefix: 'EMP', module: 'employees', label: 'Employee' },
+  influencer: { prefix: 'INF', module: 'influencers', label: 'Influencer' },
+  customer: { prefix: 'CUS', module: 'crm', label: 'Customer' },
   lender: { prefix: 'LND', module: 'funding', label: 'Lender / Investor' },
-  organizer: { prefix: 'ORG', module: 'contacts', label: 'Event Organizer' },
+  organizer: { prefix: 'ORG', module: 'events', label: 'Event Organizer' },
   transporter: { prefix: 'TRN', module: 'contacts', label: 'Transporter' },
   service_provider: { prefix: 'SVC', module: 'contacts', label: 'Service Provider' },
   vendor: { prefix: 'VEN', module: 'contacts', label: 'Vendor' },
@@ -37,7 +37,7 @@ export async function listParties(ctx: Ctx, f: any) {
   if (cat) need(ctx, PARTY_CATEGORIES[cat]?.module || 'contacts', 'view');
   else need(ctx, 'contacts', 'view');
   const params: any[] = [];
-  const where: string[] = [];
+  const where: string[] = ['p.deleted_at is null'];
   if (cat) { params.push(cat); where.push(`$${params.length} = any(p.categories)`); }
   if (f.status) {
     params.push(f.status);
@@ -53,7 +53,7 @@ export async function listParties(ctx: Ctx, f: any) {
       (select coalesce(sum(l.credit - l.debit),0) from journal_lines l join accounts a on a.id = l.account_id where l.party_id = p.id and a.subtype in ('ap','grnb')) as payable,
       (select coalesce(sum(l.debit - l.credit),0) from journal_lines l join accounts a on a.id = l.account_id where l.party_id = p.id and a.subtype = 'ar') as receivable,
       (select coalesce(sum(l.debit - l.credit),0) from journal_lines l join accounts a on a.id = l.account_id where a.party_id = p.id and a.subtype = 'wallet') as wallet_balance,
-      (select count(*) from purchase_orders po where po.party_id = p.id and po.status not in ('cancelled','draft')) as order_count,
+      (select count(*) from purchase_orders po where po.party_id = p.id and po.deleted_at is null and po.status not in ('cancelled','draft')) as order_count,
       (select count(*) from users u where u.party_id = p.id) as portal_users
      from parties p ${where.length ? 'where ' + where.join(' and ') : ''} order by p.name limit 1000`,
     params,
@@ -63,13 +63,13 @@ export async function listParties(ctx: Ctx, f: any) {
 
 export async function getParty(ctx: Ctx, id: number) {
   const p = await one<any>(`select * from parties where id = $1`, [id]);
-  if (!p) throw notFound('Contact');
+  if (!p || p.deleted_at) throw notFound('Contact');
   if (!canSeeParty(ctx, p)) throw forbidden();
   const [orders, payments, users, wallet, expenses, sales] = await Promise.all([
     q<any>(
       `select po.id, po.code, po.order_type, po.status, po.order_date, po.total, po.expected_delivery,
         coalesce((select sum(amount) from payments x where x.against_type='purchase_order' and x.against_id=po.id and x.status='completed' and x.direction='out'),0) as paid
-       from purchase_orders po where po.party_id = $1 order by po.id desc`, [id]),
+       from purchase_orders po where po.party_id = $1 and po.deleted_at is null order by po.id desc`, [id]),
     q<any>(
       `select pm.*, a.name as account_name from payments pm left join accounts a on a.id = pm.account_id
        where pm.party_id = $1 or pm.paid_personally_by = $1 or pm.assigned_to_party = $1 order by pm.id desc limit 200`, [id]),
@@ -100,7 +100,7 @@ async function findDuplicate(b: any, exceptId?: number) {
   if (b.gstin) { params.push(String(b.gstin).toUpperCase()); conds.push(`upper(coalesce(gstin,'')) = $${params.length}`); }
   if (!conds.length) return null;
   params.push(exceptId || 0);
-  return one<any>(`select id, code, name, categories from parties where (${conds.join(' or ')}) and id <> $${params.length} limit 1`, params);
+  return one<any>(`select id, code, name, categories from parties where (${conds.join(' or ')}) and id <> $${params.length} and deleted_at is null limit 1`, params);
 }
 
 export async function createParty(ctx: Ctx, b: any, c?: any) {
@@ -202,5 +202,41 @@ export async function createPortalUser(ctx: Ctx, partyId: number, b: any) {
     await c.query(`insert into user_roles(user_id, role_id) values ($1,$2)`, [u.id, role.id]);
     await audit(ctx, 'create_portal_user', 'users', 'user', u.id, null, { username, party: p.code, role: roleKey }, null, c);
     return { user_id: u.id, username, temporary_password: pass };
+  });
+}
+
+/** Deletes a contact. With nothing linked it is removed completely; otherwise it is hidden (soft-deleted) so the books stay intact.
+ *  A Super Admin can delete a manufacturer/supplier together with all of its orders (their payments, bills and receipts are reversed). */
+export async function deleteParty(ctx: Ctx, id: number, b: any) {
+  return tx(async (c) => {
+    const p = await one<any>(`select * from parties where id = $1 for update`, [id], c);
+    if (!p || p.deleted_at) throw notFound('Contact');
+    if (!ctx.user.is_super_admin) for (const m of modulesFor(p.categories)) need(ctx, m, 'cancel');
+    const reason = b.reason && String(b.reason).trim().length >= 3 ? String(b.reason).trim() : `Contact ${p.name} deleted`;
+    const orders = await q<any>(`select * from purchase_orders where party_id = $1 and deleted_at is null for update`, [id], c);
+    if (orders.length && !(b.force && ctx.user.is_super_admin)) {
+      throw bad(`${p.name} has ${orders.length} order(s). Delete those first, or (Super Admin) tick "also delete all orders".`);
+    }
+    const { purgePO } = await import('./purchasing');
+    const removed: any[] = [];
+    for (const po of orders) removed.push({ code: po.code, ...(await purgePO(c, ctx, po, { force: true, reason })) });
+    const open = await one<any>(
+      `select (select count(*) from payments where (party_id = $1 or paid_personally_by = $1 or assigned_to_party = $1) and status in ('pending_approval','approved','submitted')) as pays,
+              (select count(*) from expenses where vendor_party_id = $1 and status = 'pending_approval') as exps`, [id], c);
+    if (Number(open.pays) + Number(open.exps) > 0 && !(b.force && ctx.user.is_super_admin)) throw bad(`${p.name} has open payments or expenses waiting. Finish or cancel them first.`);
+    await c.query(`update users set status = 'inactive', updated_at = now() where party_id = $1`, [id]);
+    await c.query(`delete from sessions where user_id in (select id from users where party_id = $1)`, [id]);
+    let mode = 'hidden';
+    await c.query('savepoint del_party');
+    try {
+      await c.query(`delete from parties where id = $1`, [id]);
+      await c.query('release savepoint del_party');
+      mode = 'deleted';
+    } catch {
+      await c.query('rollback to savepoint del_party');
+      await c.query(`update parties set deleted_at = now(), status = 'inactive', updated_at = now() where id = $1`, [id]);
+    }
+    await audit(ctx, mode === 'deleted' ? 'delete' : 'soft_delete', modulesFor(p.categories)[0], 'party', p.code, p, { orders: removed }, reason, c);
+    return { mode, orders: removed };
   });
 }

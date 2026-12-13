@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, PartyPicker, FileField, Files, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, PartyPicker, FileField, Files, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput } from '../ui';
 import { PaymentForm } from './Finance';
 import { ExpenseForm } from './Expenses';
 
@@ -74,20 +74,29 @@ export function POForm({ id }: { id?: number }) {
   const gst = v.gst_applicable ? r2((subtotal * Number(v.gst_rate || 0)) / 100) : 0;
   const total = r2(subtotal + gst);
   const party = (lookups?.parties || []).find((p: any) => String(p.id) === String(v.party_id));
+  const lockedEdit = editing && !['draft', 'rejected'].includes(v.status);
   const save = async (extra: any) => {
     const body = { ...v, ...extra, items: v.items.filter((i: any) => i.product_name || i.product_id) };
-    const r: any = await run(() => (editing ? patch(`purchase-orders/${id}`, { ...body, submit: !extra.save_as_draft }) : post('purchase-orders', body)), extra.save_as_draft ? 'Draft saved' : extra.approve_now ? 'Order created and approved' : 'Order submitted for approval');
+    const msg = lockedEdit ? (extra.approve_now ? 'Changes saved and approved' : 'Changes saved — sent for re-approval') : extra.save_as_draft ? 'Draft saved' : extra.approve_now ? 'Order created and approved' : 'Order submitted for approval';
+    const r: any = await run(() => (editing ? patch(`purchase-orders/${id}`, { ...body, submit: !extra.save_as_draft }) : post('purchase-orders', body)), msg);
     if (r) nav(`/purchase-orders/${r.id}`);
   };
   return (
     <div>
       <PageHead title={editing ? `Edit ${v.code}` : mfg ? 'New manufacturing order' : 'New supplier order'} crumbs={[['Orders', '/purchase-orders'], [editing ? v.code : 'New']]}>
         <button className="btn" onClick={() => nav(editing ? `/purchase-orders/${id}` : '/purchase-orders')}>Cancel</button>
-        <button className="btn" disabled={busy} onClick={() => save({ save_as_draft: true })}>Save draft</button>
-        {can('purchase_orders', 'approve') && <button className="btn" disabled={busy} onClick={() => save({ approve_now: true })}>Submit & approve</button>}
-        <button className="btn primary" disabled={busy} onClick={() => save({})}>Submit for approval</button>
+        {!lockedEdit && <button className="btn" disabled={busy} onClick={() => save({ save_as_draft: true })}>Save draft</button>}
+        {can('purchase_orders', 'approve') && <button className="btn" disabled={busy} onClick={() => save({ approve_now: true })}>{lockedEdit ? 'Save & approve' : 'Submit & approve'}</button>}
+        <button className="btn primary" disabled={busy} onClick={() => save({})}>{lockedEdit ? 'Save & send for re-approval' : 'Submit for approval'}</button>
       </PageHead>
       <div className="stack">
+        {lockedEdit && (
+          <div className="warn-box">
+            <b>This order is already {title(v.status)}.</b> You can change anything — products, shades, quantity, price, charges, dates. When you save, the order goes back for approval
+            (revision {Number(v.revision || 1) + (v.status === 'pending_approval' ? 0 : 1)}). If the change is rejected, the previous version is restored automatically. Goods already received can't be reduced below the received quantity.
+            <div className="field mt" style={{ maxWidth: 520 }}><label>Reason for the change</label><input value={v.edit_reason || ''} onChange={s('edit_reason')} placeholder="e.g. Manufacturer revised the rate / we need 500 more" /></div>
+          </div>
+        )}
         <div className="card card-pad">
           <div className="form three">
             {!editing && <Field label="Order type"><Seg opts={[['manufacturing', 'Manufacturing'], ['supply', 'Supplier purchase']]} on={v.order_type} set={(x) => setV({ ...v, order_type: x, party_id: '' })} /></Field>}
@@ -98,7 +107,7 @@ export function POForm({ id }: { id?: number }) {
             {party && (party.mfr_status !== 'active' && mfg) && <div className="warn-box small full">This manufacturer is “{title(party.mfr_status)}”. Mark them Active once the deal is final.</div>}
             <Field label="Representative"><input value={v.representative || ''} onChange={s('representative')} /></Field>
             <Field label="Representative contact"><input value={v.representative_contact || ''} onChange={s('representative_contact')} /></Field>
-            <Field label="Delivery location"><input value={v.delivery_location || ''} onChange={s('delivery_location')} placeholder="Main Warehouse, Noida" /></Field>
+            <Field label="Delivery location"><AddressInput value={v.delivery_location || ''} onChange={s('delivery_location')} placeholder="Main Warehouse, Noida — or search an address" /></Field>
             {mfg && <Field label="Production start"><input type="date" value={v.production_start || ''} onChange={s('production_start')} /></Field>}
             {mfg && <Field label="Expected completion"><input type="date" value={v.expected_completion || ''} onChange={s('expected_completion')} /></Field>}
             <Field label="Expected dispatch"><input type="date" value={v.expected_dispatch || ''} onChange={s('expected_dispatch')} /></Field>
@@ -218,7 +227,7 @@ export function POForm({ id }: { id?: number }) {
 }
 
 export function PODetail({ id }: { id: number }) {
-  const { can, nav, lookups } = useApp();
+  const { can, nav, lookups, me, toast } = useApp();
   const { data: po, reload, error } = useApi<any>(`purchase-orders/${id}`, [id]);
   const { run, busy } = useAction();
   const ask = useAsk();
@@ -236,12 +245,28 @@ export function PODetail({ id }: { id: number }) {
     if (await run(() => post(`purchase-orders/${id}/status`, { status: st, note, confirm_refund: st === 'cancelled' }), 'Status updated')) reload();
   };
   const receivable = !['draft', 'pending_approval', 'approved', 'cancelled', 'rejected', 'completed'].includes(po.status);
+  const deleteOrder = async () => {
+    const g = (po.grns || []).filter((x: any) => x.status !== 'reversed'), bl = (po.bills || []).filter((x: any) => x.status === 'posted'), ex = (po.expenses || []).filter((x: any) => x.status !== 'cancelled');
+    const linked = Number(po.paid) > 0 || (po.payments || []).some((x: any) => ['pending_approval', 'approved', 'submitted'].includes(x.status)) || g.length || bl.length || ex.length;
+    const sa = me.user.is_super_admin;
+    if (linked && !sa) { toast('This order has payments, bills or goods received. Cancel it instead, or ask the Super Admin to delete it.', true); return; }
+    const r = await ask({
+      title: `Delete ${po.code}?`, danger: true, confirm: linked ? 'Reverse everything & delete' : 'Delete order', label: 'Reason', required: true,
+      body: linked
+        ? <div className="warn-box">This order has {[Number(po.paid) > 0 && `payments of ${inr0(po.paid)}`, g.length && `${g.length} goods receipt(s)`, bl.length && `${bl.length} vendor bill(s)`, ex.length && `${ex.length} linked expense(s)`].filter(Boolean).join(', ')}. Deleting will <b>reverse all of them</b> (money goes back to the accounts, received stock is removed) and hide the order. The audit log keeps a full record.</div>
+        : <div className="info-box">Nothing is linked to this order, so it will be removed completely.</div>,
+    });
+    if (r === null) return;
+    const res: any = await run(() => post(`purchase-orders/${id}/delete`, { force: !!linked, reason: r }), 'Order deleted');
+    if (res) nav('/purchase-orders');
+  };
   return (
     <div>
       <PageHead title={po.code} crumbs={[['Orders', '/purchase-orders'], [po.code]]} sub={<>{title(po.order_type)} order · <a href={`/contacts/${po.party_id}`} onClick={(e) => { e.preventDefault(); nav(`/contacts/${po.party_id}`); }}>{po.party_name}</a> · created by {po.created_by_name}</>}>
         <Badge s={po.status} />
         <DocLinks type="purchase-order" id={po.id} label="PO PDF" />
-        {['draft', 'rejected'].includes(po.status) && can('purchase_orders', 'edit') && <button className="btn" onClick={() => nav(`/purchase-orders/${id}/edit`)}>Edit</button>}
+        {po.status !== 'cancelled' && can('purchase_orders', 'edit') && <button className="btn" onClick={() => nav(`/purchase-orders/${id}/edit`)}>{locked ? 'Edit / modify order' : 'Edit'}</button>}
+        {can('purchase_orders', 'cancel') && <button className="btn danger" disabled={busy} onClick={deleteOrder}>Delete</button>}
         {['draft', 'rejected'].includes(po.status) && can('purchase_orders', 'submit') && <button className="btn primary" disabled={busy} onClick={async () => (await run(() => post(`purchase-orders/${id}/submit`, {}), 'Submitted')) && reload()}>Submit for approval</button>}
         {po.status === 'approved' && can('purchase_orders', 'edit') && <button className="btn primary" disabled={busy} onClick={async () => (await run(() => post(`purchase-orders/${id}/send`, {}), 'Sent to party portal')) && reload()}>Send to {po.order_type === 'manufacturing' ? 'manufacturer' : 'supplier'}</button>}
         {receivable && can('grn', 'create') && <button className="btn primary" onClick={() => setGrn(true)}>Receive goods (GRN)</button>}
@@ -254,14 +279,14 @@ export function PODetail({ id }: { id: number }) {
       </div>
       <div className="grid g3 mt">
         <div className="card span2">
-          <div className="card-head"><h3>Items</h3>{locked && <span className="small muted">🔒 Price & quantity locked after approval</span>}</div>
+          <div className="card-head"><h3>Items</h3>{locked && <span className="small muted">{Number(po.revision) > 1 ? `Revision ${po.revision} · ` : ''}Changes after approval need re-approval</span>}</div>
           <Table search={false} rows={po.items} foot cols={[
             { k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">{[i.sku, i.variant, i.size].filter(Boolean).join(' · ')}</div></div> },
             { k: 'moq', label: 'MOQ', num: true }, { k: 'quantity', label: 'Ordered', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true },
             { k: 'received_qty', label: 'Received', num: true, sum: true }, { k: 'accepted_qty', label: 'Accepted', num: true, sum: true }, { k: 'damaged_qty', label: 'Damaged', num: true, sum: true },
           ]} />
           {locked && (can('purchase_orders', 'edit')) && !['completed', 'cancelled'].includes(po.status) && (
-            <div style={{ padding: '10px 14px' }}><button className="btn sm" onClick={() => setCr({ reason: '', items: po.items.map((i: any) => ({ id: i.id, quantity: i.quantity, unit_price: i.unit_price, name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` })) })}>Request change (price / qty / dates)</button></div>
+            <div style={{ padding: '10px 14px' }} className="row"><button className="btn sm primary" onClick={() => nav(`/purchase-orders/${id}/edit`)}>Edit order (goes for re-approval)</button><button className="btn sm" onClick={() => setCr({ reason: '', items: po.items.map((i: any) => ({ id: i.id, quantity: i.quantity, unit_price: i.unit_price, name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` })) })}>Request change (price / qty / dates)</button></div>
           )}
         </div>
         <div className="card card-pad">

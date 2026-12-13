@@ -522,3 +522,94 @@ export function DocLinks({ type, id, label = 'PDF' }: { type: string; id: any; l
     </span>
   );
 }
+
+// ───────────────────────── address with free search (OpenStreetMap + India Post) ─────────────────────────
+export const IN_STATES = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala',
+  'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh',
+  'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'];
+
+export type Addr = { address?: string | null; city?: string | null; state?: string | null; pincode?: string | null };
+
+/** Address search box + address / city / state / PIN fields. Fills everything from a search pick or a 6-digit PIN code. */
+export function AddressFields({ value, onChange, label = 'Address', compact }: { value: Addr; onChange: (a: Addr) => void; label?: string; compact?: boolean }) {
+  const [term, setTerm] = useState('');
+  const [hits, setHits] = useState<any[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [offices, setOffices] = useState<any[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  const v = value || {};
+  useEffect(() => {
+    const q = term.trim();
+    if (q.length < 3) { setHits(null); return; }
+    const t = setTimeout(async () => {
+      setBusy(true);
+      try { setHits(await get<any[]>(`geo/search?q=${encodeURIComponent(q)}`)); } catch { setHits([]); } finally { setBusy(false); }
+    }, 380);
+    return () => clearTimeout(t);
+  }, [term]);
+  useEffect(() => {
+    const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as any)) setHits(null); };
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, []);
+  const lookupPin = async (pin: string) => {
+    if (!/^\d{6}$/.test(pin)) { setOffices([]); return; }
+    try {
+      const r = await get<any>(`geo/pincode/${pin}`);
+      if (r.found) {
+        setOffices(r.places || []);
+        onChange({ ...v, pincode: pin, city: v.city || r.city, state: r.state || v.state });
+      }
+    } catch {}
+  };
+  return (
+    <>
+      <div className={`field ${compact ? '' : 'full'}`} ref={box} style={{ position: 'relative' }}>
+        <label>Search {label.toLowerCase()} <span className="small muted">— type a place, street, area or PIN code</span></label>
+        <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="e.g. Sector 18 Noida, or 201301" />
+        {busy && <div className="hint">Searching…</div>}
+        {hits && (
+          <div className="card" style={{ position: 'absolute', zIndex: 60, top: 64, left: 0, right: 0, maxHeight: 280, overflow: 'auto', padding: 4 }}>
+            {hits.map((h, i) => (
+              <div key={i} onMouseDown={() => { onChange({ address: h.line || v.address, city: h.city || v.city, state: h.state || v.state, pincode: h.pincode || v.pincode }); setTerm(''); setHits(null); if (h.pincode) lookupPin(h.pincode); }}
+                style={{ padding: '7px 10px', borderRadius: 8, cursor: 'pointer' }} onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--rose-50)')} onMouseLeave={(e) => (e.currentTarget.style.background = '')}>
+                <div style={{ fontWeight: 500 }}>{h.label}</div><div className="small muted">{h.source}</div>
+              </div>
+            ))}
+            {!hits.length && <div className="small muted" style={{ padding: 8 }}>No match — type the address below</div>}
+          </div>
+        )}
+      </div>
+      <Field label={label} full><textarea rows={2} value={v.address || ''} onChange={(e) => onChange({ ...v, address: e.target.value })} placeholder="House / shop no., street, area, landmark" /></Field>
+      <Field label="PIN code" hint={offices.length ? `${offices.length} post office(s): ${offices.slice(0, 3).map((o) => o.name).join(', ')}${offices.length > 3 ? '…' : ''}` : undefined}>
+        <input inputMode="numeric" maxLength={6} value={v.pincode || ''} onChange={(e) => { const pin = e.target.value.replace(/\D/g, ''); onChange({ ...v, pincode: pin }); if (pin.length === 6) lookupPin(pin); }} />
+      </Field>
+      <Field label="City / district"><input value={v.city || ''} onChange={(e) => onChange({ ...v, city: e.target.value })} list={offices.length ? 'lu-offices' : undefined} />
+        {offices.length > 0 && <datalist id="lu-offices">{Array.from(new Set(offices.map((o) => o.district))).map((d) => <option key={d} value={d} />)}</datalist>}</Field>
+      <Field label="State"><input value={v.state || ''} onChange={(e) => onChange({ ...v, state: e.target.value })} list="lu-states" /><datalist id="lu-states">{IN_STATES.map((s) => <option key={s} value={s} />)}</datalist></Field>
+    </>
+  );
+}
+
+/** Single-value address (stored as one text) with the same search. */
+export function AddressInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const [hits, setHits] = useState<any[] | null>(null);
+  const [focus, setFocus] = useState(false);
+  useEffect(() => {
+    const q = String(value || '').trim();
+    if (!focus || q.length < 4) { setHits(null); return; }
+    const t = setTimeout(async () => { try { setHits(await get<any[]>(`geo/search?q=${encodeURIComponent(q)}`)); } catch { setHits(null); } }, 450);
+    return () => clearTimeout(t);
+  }, [value, focus]);
+  return (
+    <div style={{ position: 'relative' }}>
+      <input value={value || ''} onChange={(e) => onChange(e.target.value)} placeholder={placeholder || 'Start typing — suggestions appear'} onFocus={() => setFocus(true)} onBlur={() => setTimeout(() => { setFocus(false); setHits(null); }, 200)} />
+      {hits && hits.length > 0 && (
+        <div className="card" style={{ position: 'absolute', zIndex: 60, top: 42, left: 0, right: 0, maxHeight: 240, overflow: 'auto', padding: 4 }}>
+          {hits.map((h, i) => <div key={i} onMouseDown={() => { onChange(h.label); setHits(null); }} style={{ padding: '7px 10px', cursor: 'pointer', borderRadius: 8 }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--rose-50)')} onMouseLeave={(e) => (e.currentTarget.style.background = '')}>{h.label}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}

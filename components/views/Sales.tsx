@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, AccountPicker, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, AccountPicker, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput } from '../ui';
 
 const CHANNELS: [string, string][] = [['college_stall', 'College stall'], ['exhibition', 'Exhibition'], ['offline', 'Offline'], ['direct', 'Direct order'], ['wholesale', 'Wholesale'], ['website', 'Website'], ['other', 'Other']];
 
@@ -47,10 +47,10 @@ export function SalesList() {
 }
 
 export function SaleForm() {
-  const { lookups, nav, can } = useApp();
+  const { lookups, nav, can, query } = useApp();
   const { run, busy } = useAction();
   const biz = lookups?.business || {};
-  const [v, setV] = useState<any>({ channel: 'college_stall', order_date: today(), prices_include_tax: true, place_of_supply: biz.state || 'Delhi', items: [{ product_id: '', qty: 1, unit_price: '', discount: 0 }], payment: { received: true, method: 'UPI' } });
+  const [v, setV] = useState<any>({ channel: 'college_stall', order_date: today(), prices_include_tax: true, place_of_supply: biz.state || 'Delhi', items: [{ product_id: '', qty: 1, unit_price: '', discount: 0 }], payment: { received: true, method: 'UPI' }, location_id: query.get('location') || undefined });
   const products: any[] = (lookups?.products || []).filter((p: any) => p.status === 'active');
   const locs: any[] = (lookups?.locations || []).filter((l: any) => ['warehouse', 'stall', 'event'].includes(l.type));
   const setItem = (i: number, p: any) => setV({ ...v, items: v.items.map((x: any, j: number) => (j === i ? { ...x, ...p } : x)) });
@@ -88,7 +88,7 @@ export function SaleForm() {
               <Field label="Customer name"><input value={v.customer_name || ''} onChange={(e) => setV({ ...v, customer_name: e.target.value })} placeholder="Walk-in customer" /></Field>
               <Field label="Phone" hint="Repeat customers are matched by phone"><input value={v.customer_phone || ''} onChange={(e) => setV({ ...v, customer_phone: e.target.value })} /></Field>
               <Field label="Email"><input value={v.customer_email || ''} onChange={(e) => setV({ ...v, customer_email: e.target.value })} /></Field>
-              <Field label="Address"><input value={v.customer_address || ''} onChange={(e) => setV({ ...v, customer_address: e.target.value })} /></Field>
+              <Field label="Address"><AddressInput value={v.customer_address || ''} onChange={(x) => setV({ ...v, customer_address: x })} /></Field>
               <Field label="Customer GSTIN (B2B)"><input value={v.customer_gstin || ''} onChange={(e) => setV({ ...v, customer_gstin: e.target.value.toUpperCase() })} /></Field>
               <Field label="Place of supply (state)"><input value={v.place_of_supply || ''} onChange={(e) => setV({ ...v, place_of_supply: e.target.value })} /></Field>
               {v.channel === 'website' && <Field label="Website order ID" hint="Prevents the same order being entered twice"><input value={v.source_order_id || ''} onChange={(e) => setV({ ...v, source_order_id: e.target.value })} /></Field>}
@@ -153,15 +153,19 @@ export function SaleDetail({ id }: { id: number }) {
   const { run, busy } = useAction();
   const [pay, setPay] = useState<any>(null);
   const [cancel, setCancel] = useState<any>(null);
+  const [ret, setRet] = useState<any>(null);
   if (error) return <ErrorBox error={error} />;
   if (!s) return <Loading />;
+  const returnable = s.items.filter((i: any) => Number(i.qty) - Number(i.returned_qty || 0) > 0);
+  const retValue = ret ? r2(ret.items.reduce((t: number, x: any) => { const it = s.items.find((i: any) => i.id === x.sales_item_id); return t + (it ? (Number(it.total) / Number(it.qty)) * Number(x.qty || 0) : 0); }, 0)) : 0;
   return (
     <div>
       <PageHead title={s.invoice_no} crumbs={[['Sales', '/sales'], [s.invoice_no]]} sub={`${title(s.channel)} · ${fdate(s.order_date)} · ${s.location_name}`}>
         <Badge s={s.status} /><Badge s={s.payment_status} />
         <DocLinks type="sales-invoice" id={s.id} label="Invoice PDF" />
         {s.status !== 'cancelled' && s.balance > 0.5 && can('sales', 'edit') && <button className="btn primary" onClick={() => setPay({ amount: s.balance, pay_date: today() })}>Receive payment</button>}
-        {s.status !== 'cancelled' && can('sales', 'cancel') && <button className="btn danger" onClick={() => setCancel({ restock: true, refund: s.received > 0 ? { amount: s.received } : null })}>Cancel / return</button>}
+        {s.status !== 'cancelled' && can('sales', 'cancel') && returnable.length > 0 && <button className="btn" onClick={() => setRet({ condition: 'restock', date: today(), items: returnable.map((i: any) => ({ sales_item_id: i.id, qty: '' })), refund_now: s.received > 0 })}>Return some items</button>}
+        {s.status !== 'cancelled' && can('sales', 'cancel') && <button className="btn danger" onClick={() => setCancel({ restock: true, refund: s.received > 0 ? { amount: s.received } : null })}>Cancel whole sale</button>}
       </PageHead>
       <div className="grid g4">
         <Stat hero label="Invoice total" value={inr(s.total)} sub={`Taxable ${inr(s.taxable_total)} + GST ${inr(s.tax_total)}`} />
@@ -177,7 +181,7 @@ export function SaleDetail({ id }: { id: number }) {
           <div className="card-head"><h3>Items</h3></div>
           <Table search={false} rows={s.items} cols={[
             { k: 'name', label: 'Product', render: (i) => <div><b>{i.name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">{i.sku} · batches {(i.batches || []).map((b: any) => `${b.batch_no}×${b.qty}`).join(', ')}</div></div> },
-            { k: 'qty', label: 'Qty', num: true, sum: true }, { k: 'unit_price', label: 'Price', money: true }, { k: 'discount', label: 'Disc.', money: true },
+            { k: 'qty', label: 'Qty', num: true, sum: true }, ...(s.items.some((i: any) => Number(i.returned_qty) > 0) ? [{ k: 'returned_qty', label: 'Returned', num: true, sum: true }] : []), { k: 'unit_price', label: 'Price', money: true }, { k: 'discount', label: 'Disc.', money: true },
             { k: 'taxable', label: 'Taxable', money: true, sum: true }, { k: 'tax', label: 'GST', money: true, sum: true }, { k: 'total', label: 'Total', money: true, sum: true },
             ...(can('ledger', 'view') ? [{ k: 'cost', label: 'Cost', money: true, sum: true }] : []),
           ]} />
@@ -199,6 +203,35 @@ export function SaleDetail({ id }: { id: number }) {
             <Field label="Into account" full><AccountPicker value={pay.account_id} onChange={(x) => setPay({ ...pay, account_id: x })} /></Field>
             <Field label="Mode"><Select value={pay.mode} onChange={(x) => setPay({ ...pay, mode: x })} options={[['UPI', 'UPI'], ['Cash', 'Cash'], ['Card', 'Card'], ['Bank transfer', 'Bank transfer']]} /></Field>
             <Field label="Reference"><input value={pay.reference || ''} onChange={(e) => setPay({ ...pay, reference: e.target.value })} /></Field>
+          </div>
+        </Modal>
+      )}
+      {ret && (
+        <Modal title={`Return items · ${s.invoice_no}`} onClose={() => setRet(null)} foot={<><button className="btn" onClick={() => setRet(null)}>Back</button><button className="btn primary" disabled={busy || !ret.reason || retValue <= 0} onClick={async () => {
+          const body = { reason: ret.reason, date: ret.date, condition: ret.condition, items: ret.items.filter((x: any) => Number(x.qty) > 0), refund: ret.refund_now ? { amount: ret.refund_amount ?? retValue, account_id: ret.account_id, mode: ret.mode, reference: ret.reference } : null };
+          if (await run(() => post(`sales/${id}/return`, body), 'Return recorded — revenue, GST, stock and cost adjusted')) { setRet(null); reload(); }
+        }}>Record return</button></>}>
+          <div className="form" style={{ gridTemplateColumns: '1fr' }}>
+            {returnable.map((i: any) => {
+              const row = ret.items.find((x: any) => x.sales_item_id === i.id);
+              return (
+                <div key={i.id} className="row between">
+                  <div><b>{i.name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">Sold {qty(i.qty)}{Number(i.returned_qty) ? ` · already returned ${qty(i.returned_qty)}` : ''} · {inr(Number(i.total) / Number(i.qty))} each</div></div>
+                  <input type="number" min={0} max={Number(i.qty) - Number(i.returned_qty || 0)} style={{ width: 90 }} placeholder="0" value={row.qty} onChange={(e) => setRet({ ...ret, items: ret.items.map((x: any) => (x.sales_item_id === i.id ? { ...x, qty: e.target.value } : x)) })} />
+                </div>
+              );
+            })}
+            <Field label="Reason" req><input value={ret.reason || ''} onChange={(e) => setRet({ ...ret, reason: e.target.value })} placeholder="Wrong shade / damaged in transit / customer changed mind" /></Field>
+            <Field label="Returned goods go to"><Seg opts={[['restock', 'Sellable stock'], ['returns', 'Returns area (inspect)'], ['damaged', 'Damaged — not resellable']]} on={ret.condition} set={(x) => setRet({ ...ret, condition: x })} /></Field>
+            <Field label="Date"><input type="date" value={ret.date} onChange={(e) => setRet({ ...ret, date: e.target.value })} /></Field>
+            <div className="info-box small">Return value {inr(retValue)} (incl. GST)</div>
+            <Field label="Refund money now?"><YesNo value={!!ret.refund_now} onChange={(x) => setRet({ ...ret, refund_now: x })} /></Field>
+            {ret.refund_now && <>
+              <Field label="Refund amount"><input type="number" value={ret.refund_amount ?? retValue} onChange={(e) => setRet({ ...ret, refund_amount: e.target.value })} /></Field>
+              <Field label="Refund from" req><AccountPicker value={ret.account_id} onChange={(x) => setRet({ ...ret, account_id: x })} /></Field>
+              <Field label="Mode"><Select value={ret.mode} onChange={(x) => setRet({ ...ret, mode: x })} options={[['UPI', 'UPI'], ['Cash', 'Cash'], ['Bank transfer', 'Bank transfer']]} /></Field>
+              <Field label="Reference"><input value={ret.reference || ''} onChange={(e) => setRet({ ...ret, reference: e.target.value })} /></Field>
+            </>}
           </div>
         </Modal>
       )}

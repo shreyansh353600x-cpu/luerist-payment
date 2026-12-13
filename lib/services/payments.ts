@@ -47,12 +47,13 @@ export async function refreshLinked(c: Q, type: string | null, id: number | null
     await c.query(`update expenses set payment_status = $2 where id = $1`, [id, e.status === 'cancelled' ? 'cancelled' : st]);
   }
   if (type === 'sales_order') {
-    const s = await one<any>(`select total, status from sales_orders where id = $1`, [id], c);
+    const s = await one<any>(`select total, coalesce(returned_total,0) as returned_total, status from sales_orders where id = $1`, [id], c);
     if (!s) return;
     const got = await paidAgainst(c, 'sales_order', id, 'in');
     const back = await paidAgainst(c, 'sales_order', id, 'out');
     const net = r2(got - back);
-    let st = net <= 0 ? (back > 0 ? 'refunded' : 'pending') : net >= Number(s.total) - 0.5 ? 'paid' : 'partially_paid';
+    const due = r2(Number(s.total) - Number(s.returned_total));
+    let st = net <= 0 ? (back > 0 ? 'refunded' : due <= 0.5 ? 'returned' : 'pending') : net > due + 0.5 ? 'refund_due' : net >= due - 0.5 ? 'paid' : 'partially_paid';
     if (s.status === 'cancelled') st = net > 0.5 ? 'refund_due' : back > 0 ? 'refunded' : 'cancelled';
     await c.query(`update sales_orders set payment_status = $2 where id = $1`, [id, st]);
   }
@@ -128,7 +129,7 @@ export async function createPayment(ctx: Ctx, b: any, opts: { c?: Q; skipApprova
     const t = await target(c, b);
     const partyId = t.party_id || (b.party_id ? Number(b.party_id) : null);
     if (b.against_type === 'reimbursement' && !partyId) throw bad('Choose the person to reimburse');
-    if (direction === 'out' && b.against_type !== 'expense' && !partyId) throw bad('Choose who is being paid');
+    if (direction === 'out' && !['expense', 'sales_order'].includes(b.against_type) && !partyId) throw bad('Choose who is being paid');
     let accountId = b.account_id ? Number(b.account_id) : null;
     let assigned: number | null = null;
     const personal = b.source === 'personal' ? Number(b.paid_personally_by) : null;

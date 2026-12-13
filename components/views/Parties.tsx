@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qs, Modal, ErrorBox } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qs, Modal, ErrorBox, AddressFields } from '../ui';
 import { PaymentForm } from './Finance';
 
 const CATS: [string, string][] = [['manufacturer', 'Manufacturer'], ['supplier', 'Supplier'], ['wallet_holder', 'Wallet holder'], ['employee', 'Employee'], ['influencer', 'Influencer'], ['customer', 'Customer'], ['lender', 'Lender / investor'], ['organizer', 'Event organizer'], ['transporter', 'Transporter'], ['service_provider', 'Service provider'], ['vendor', 'Vendor'], ['other', 'Other']];
@@ -57,10 +57,7 @@ export function PartyForm({ init, onClose, onDone }: { init: any; onClose: () =>
         <Field label="WhatsApp"><input value={v.whatsapp || ''} onChange={s('whatsapp')} /></Field>
         <Field label="Email"><input type="email" value={v.email || ''} onChange={s('email')} /></Field>
         <Field label="Designation"><input value={v.designation || ''} onChange={s('designation')} /></Field>
-        <Field label="Address" full><input value={v.address || ''} onChange={s('address')} /></Field>
-        <Field label="City"><input value={v.city || ''} onChange={s('city')} /></Field>
-        <Field label="State"><input value={v.state || ''} onChange={s('state')} /></Field>
-        <Field label="PIN code"><input value={v.pincode || ''} onChange={s('pincode')} /></Field>
+        <AddressFields value={v} onChange={(a) => setV({ ...v, ...a })} />
         <Field label="GSTIN" hint="If registered"><input value={v.gstin || ''} onChange={(e) => setV({ ...v, gstin: e.target.value.toUpperCase() })} /></Field>
         {has('manufacturer') && (
           <div className="fieldset">
@@ -86,6 +83,38 @@ export function PartyForm({ init, onClose, onDone }: { init: any; onClose: () =>
               <Field label="Price list / rates"><input value={v.profile.price_list || ''} onChange={pf('price_list')} /></Field>
               <Field label="Lead time"><input value={v.profile.supplier_lead_time || ''} onChange={pf('supplier_lead_time')} /></Field>
               <Field label="Payment terms"><input value={v.profile.supplier_payment_terms || ''} onChange={pf('supplier_payment_terms')} /></Field>
+            </div>
+          </div>
+        )}
+        {has('influencer') && (
+          <div className="fieldset">
+            <div className="legend">Influencer profile</div>
+            <div className="form three">
+              <Field label="Instagram"><input value={v.profile.instagram || ''} onChange={pf('instagram')} placeholder="@handle" /></Field>
+              <Field label="YouTube"><input value={v.profile.youtube || ''} onChange={pf('youtube')} /></Field>
+              <Field label="Other platforms"><input value={v.profile.other_platforms || ''} onChange={pf('other_platforms')} /></Field>
+              <Field label="Followers"><input type="number" value={v.profile.followers || ''} onChange={pf('followers')} /></Field>
+              <Field label="Avg. reel views"><input type="number" value={v.profile.avg_views || ''} onChange={pf('avg_views')} /></Field>
+              <Field label="Engagement rate %"><input type="number" value={v.profile.engagement || ''} onChange={pf('engagement')} /></Field>
+              <Field label="Niche"><Select value={v.profile.niche} onChange={pf('niche')} options={['Beauty', 'Skincare', 'Makeup', 'Lifestyle', 'Fashion', 'College / student', 'Other'].map((x) => [x, x])} /></Field>
+              <Field label="Audience location"><input value={v.profile.audience_location || ''} onChange={pf('audience_location')} /></Field>
+              <Field label="Audience gender / age"><input value={v.profile.audience || ''} onChange={pf('audience')} placeholder="80% women, 18–24" /></Field>
+              <Field label="Commercial rates"><input value={v.profile.rates || ''} onChange={pf('rates')} placeholder="Reel ₹5,000 · Story ₹1,500" /></Field>
+              <Field label="Accepts barter?"><Select value={v.profile.barter} onChange={pf('barter')} options={[['yes', 'Yes'], ['no', 'No'], ['depends', 'Depends']]} /></Field>
+              <Field label="Payment details (UPI / bank)"><input value={v.profile.payment_details || ''} onChange={pf('payment_details')} /></Field>
+              <Field label="Rating (1–5)"><input type="number" min={1} max={5} value={v.profile.rating || ''} onChange={pf('rating')} /></Field>
+              <Field label="Managed by"><input value={v.profile.manager || ''} onChange={pf('manager')} placeholder="Agency / manager contact" /></Field>
+              <Field label="Status"><Select value={v.profile.influencer_status || 'active'} onChange={pf('influencer_status')} options={[['active', 'Active'], ['blacklisted', 'Blacklisted'], ['inactive', 'Inactive']]} allowEmpty={false} /></Field>
+            </div>
+          </div>
+        )}
+        {(has('organizer') || has('transporter') || has('service_provider') || has('vendor')) && (
+          <div className="fieldset">
+            <div className="legend">Business details</div>
+            <div className="form three">
+              <Field label="Services / what they provide"><input value={v.profile.services || ''} onChange={pf('services')} /></Field>
+              <Field label="Payment details (UPI / bank)"><input value={v.profile.payment_details || ''} onChange={pf('payment_details')} /></Field>
+              <Field label="Website / social"><input value={v.profile.website || ''} onChange={pf('website')} /></Field>
             </div>
           </div>
         )}
@@ -142,7 +171,8 @@ export function Parties({ category }: { category: string }) {
 }
 
 export function PartyDetail({ id }: { id: number }) {
-  const { can, nav } = useApp();
+  const { can, nav, me, reloadLookups } = useApp();
+  const ask = useAsk();
   const { data: p, reload, error } = useApi<any>(`parties/${id}`, [id]);
   const [edit, setEdit] = useState(false);
   const [login, setLogin] = useState<any>(null);
@@ -165,6 +195,18 @@ export function PartyDetail({ id }: { id: number }) {
         )}
         {portalCat && can('users', 'create') && <button className="btn" onClick={() => setLogin({ username: (p.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '').slice(0, 30), category: portalCat })}>+ Portal login</button>}
         <button className="btn primary" onClick={() => setEdit(true)}>Edit</button>
+        {(me.user.is_super_admin || can(isMfr ? 'manufacturers' : isSup ? 'suppliers' : 'contacts', 'cancel')) && <button className="btn danger" onClick={async () => {
+          const open = p.orders.length;
+          const r = await ask({
+            title: `Delete ${p.name}?`, danger: true, confirm: open ? 'Delete contact & all orders' : 'Delete', label: 'Reason', required: true,
+            body: open
+              ? <div className="warn-box">{p.name} has <b>{open} order(s)</b>. {me.user.is_super_admin ? <>All of them will be deleted too — linked payments, bills and goods receipts are <b>reversed</b> in the books. Portal logins are switched off.</> : 'Only the Super Admin can delete a contact together with its orders.'}</div>
+              : <div className="info-box">Contacts with money history are hidden (kept for the books); others are removed completely. Portal logins are switched off.</div>,
+          });
+          if (r === null) return;
+          const res: any = await run(() => post(`parties/${p.id}/delete`, { force: open > 0, reason: r }), 'Contact deleted');
+          if (res) { reloadLookups(); nav(isMfr ? '/manufacturers' : isSup ? '/suppliers' : '/contacts'); }
+        }}>Delete</button>}
       </PageHead>
       <div className="grid g4">
         {(isMfr || isSup) && <Stat label="Payable (invoiced)" value={inr0(p.balances.payable_invoiced)} sub="Negative = advance paid" />}

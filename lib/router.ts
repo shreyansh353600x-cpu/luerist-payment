@@ -15,6 +15,11 @@ import * as PO from './services/purchasing';
 import * as S from './services/sales';
 import * as R from './services/reports';
 import * as X from './services/misc';
+import * as REC from './services/records';
+import * as HR from './services/hr';
+import * as GEO from './services/geo';
+import * as IMP from './services/importer';
+import { MODULE_DEFS } from './modulesConfig';
 import { renderDocument } from './pdf';
 import { exportData } from './export';
 import { saveUpload, readFile, filesMeta } from './files';
@@ -98,6 +103,7 @@ r('POST', 'parties', async ({ ctx, b }) => P.createParty(ctx, b));
 r('GET', 'parties/:id', async ({ ctx, p }) => P.getParty(ctx, id(p)));
 r('PATCH', 'parties/:id', async ({ ctx, p, b }) => P.updateParty(ctx, id(p), b));
 r('POST', 'parties/:id/portal-user', async ({ ctx, p, b }) => P.createPortalUser(ctx, id(p), b));
+r('POST', 'parties/:id/delete', async ({ ctx, p, b }) => P.deleteParty(ctx, id(p), b));
 
 // ── money ──
 r('GET', 'accounts', async ({ ctx, qs }) => { if (!can(ctx, 'accounts', 'view') && !can(ctx, 'payments', 'view') && !can(ctx, 'transfers', 'view')) need(ctx, 'accounts', 'view'); return M.listMoneyAccounts(ctx, { includeInactive: qs.all === '1' }); });
@@ -146,6 +152,7 @@ r('GET', 'purchase-orders/:id', async ({ ctx, p }) => {
   return { ...po, files: await filesMeta(po.documents || []) };
 });
 r('PATCH', 'purchase-orders/:id', async ({ ctx, p, b }) => PO.updatePO(ctx, id(p), b));
+r('POST', 'purchase-orders/:id/delete', async ({ ctx, p, b }) => PO.deletePO(ctx, id(p), b));
 r('POST', 'purchase-orders/:id/:action', async ({ ctx, p, b }) => PO.poAction(ctx, id(p), p.action, b));
 r('GET', 'grns', async ({ ctx, qs }) => PO.listGRNs(ctx, qs));
 r('POST', 'grns', async ({ ctx, b }) => PO.createGRN(ctx, b));
@@ -169,6 +176,67 @@ r('GET', 'sales/:id', async ({ ctx, p }) => S.getSale(ctx, id(p)));
 r('POST', 'sales/:id/payment', async ({ ctx, p, b }) => S.receiveSalePayment(ctx, id(p), b));
 r('POST', 'sales/:id/cancel', async ({ ctx, p, b }) => S.cancelSale(ctx, id(p), b));
 r('POST', 'sales/:id/fulfilment', async ({ ctx, p, b }) => S.updateFulfilment(ctx, id(p), b.status));
+r('POST', 'sales/:id/return', async ({ ctx, p, b }) => S.returnSale(ctx, id(p), b));
+
+// ── record modules (events, influencers, campaigns, technology, documents, compliance, refunds, support, purchase requests, costing, tasks) ──
+r('GET', 'records/:module', async ({ ctx, p, qs }) => REC.listRecords(ctx, p.module, qs));
+r('POST', 'records/:module', async ({ ctx, p, b }) => REC.saveRecord(ctx, p.module, b));
+r('GET', 'records/:module/:id', async ({ ctx, p }) => {
+  const rec = await REC.getRecord(ctx, p.module, id(p));
+  return rec;
+});
+r('PATCH', 'records/:module/:id', async ({ ctx, p, b }) => REC.saveRecord(ctx, p.module, b, id(p)));
+r('POST', 'records/:module/:id/:action', async ({ ctx, p, b }) => REC.recordAction(ctx, p.module, id(p), p.action, b));
+
+// ── HR ──
+r('GET', 'hr/employees', async ({ ctx, qs }) => HR.listEmployees(ctx, qs));
+r('POST', 'hr/employees', async ({ ctx, b }) => HR.saveEmployee(ctx, b));
+r('GET', 'hr/employees/:id', async ({ ctx, p }) => HR.getEmployee(ctx, id(p)));
+r('PATCH', 'hr/employees/:id', async ({ ctx, p, b }) => HR.saveEmployee(ctx, b, id(p)));
+r('POST', 'hr/employees/:id/advance', async ({ ctx, p, b }) => HR.giveAdvance(ctx, id(p), b));
+r('GET', 'hr/attendance', async ({ ctx, qs }) => HR.attendanceMonth(ctx, qs));
+r('POST', 'hr/attendance', async ({ ctx, b }) => HR.markAttendance(ctx, b));
+r('GET', 'hr/leaves', async ({ ctx, qs }) => HR.listLeaves(ctx, qs));
+r('POST', 'hr/leaves', async ({ ctx, b }) => HR.applyLeave(ctx, b));
+r('POST', 'hr/leaves/:id/:decision', async ({ ctx, p, b }) => HR.decideLeave(ctx, id(p), { ...b, decision: p.decision }));
+r('GET', 'hr/holidays', async ({ ctx }) => HR.holidays(ctx));
+r('POST', 'hr/holidays', async ({ ctx, b }) => HR.holidays(ctx, b));
+r('POST', 'hr/holidays/:id/delete', async ({ ctx, p }) => HR.holidays(ctx, undefined, id(p)));
+r('GET', 'hr/payroll', async ({ ctx }) => HR.listPayrollRuns(ctx));
+r('POST', 'hr/payroll', async ({ ctx, b }) => HR.createPayrollRun(ctx, b));
+r('GET', 'hr/payroll/:id', async ({ ctx, p }) => HR.getPayrollRun(ctx, id(p)));
+r('POST', 'hr/payroll/:id/:action', async ({ ctx, p, b }) => HR.payrollAction(ctx, id(p), p.action, b));
+r('PATCH', 'hr/payslips/:id', async ({ ctx, p, b }) => HR.updatePayslip(ctx, id(p), b));
+r('POST', 'hr/payslips/:id/pay', async ({ ctx, p, b }) => HR.payPayslip(ctx, id(p), b));
+r('GET', 'hr/announcements', async ({ ctx }) => HR.announcements(ctx));
+r('POST', 'hr/announcements', async ({ ctx, b }) => HR.announcements(ctx, b));
+r('POST', 'hr/announcements/:id/delete', async ({ ctx, p }) => HR.announcements(ctx, undefined, id(p)));
+
+// ── my work (employee self-service) ──
+r('GET', 'me', async ({ ctx }) => HR.myOverview(ctx));
+r('POST', 'me/check-in', async ({ ctx }) => HR.checkIn(ctx));
+r('POST', 'me/check-out', async ({ ctx }) => HR.checkOut(ctx));
+r('POST', 'me/attendance-correction', async ({ ctx, b }) => HR.requestCorrection(ctx, b));
+r('POST', 'me/leaves', async ({ ctx, b }) => HR.applyLeave(ctx, { ...b, employee_id: undefined }));
+r('POST', 'me/reimbursements', async ({ ctx, b }) => HR.myReimbursement(ctx, b));
+
+// ── address lookup (free: OpenStreetMap + India Post) ──
+r('GET', 'geo/search', async ({ qs, req }) => GEO.searchAddress(qs.q, (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown'), { pub: true });
+r('GET', 'geo/pincode/:pin', async ({ p, req }) => GEO.pincode(p.pin, (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown'), { pub: true });
+
+// ── Excel import (old app) ──
+async function importFile(req: NextRequest) {
+  const fd = await req.formData();
+  const file = fd.get('file') as File | null;
+  if (!file || typeof (file as any).arrayBuffer !== 'function') throw new HttpError(400, 'Choose the .xlsx file');
+  if (file.size > 4_000_000) throw new HttpError(413, 'File is too large (max 4 MB)');
+  let answers: any = {};
+  try { answers = JSON.parse(String(fd.get('answers') || '{}')); } catch { throw new HttpError(400, 'Invalid answers'); }
+  return { buf: Buffer.from(await file.arrayBuffer()), answers, allow_repeat: fd.get('allow_repeat') === '1' };
+}
+r('GET', 'import/defaults', async ({ ctx }) => { if (!ctx.user.is_super_admin) throw new HttpError(403, 'Super Admin only'); return IMP.importDefaults(); });
+r('POST', 'import/preview', async ({ ctx, req }) => { const f = await importFile(req); return IMP.previewImport(ctx, f.buf, f.answers); });
+r('POST', 'import/run', async ({ ctx, req }) => { const f = await importFile(req); return IMP.runImport(ctx, f.buf, f.answers, { allow_repeat: f.allow_repeat }); });
 
 // ── accounting ──
 r('GET', 'ledger/accounts', async ({ ctx }) => X.chartOfAccounts(ctx));
@@ -340,7 +408,7 @@ export async function handle(req: NextRequest, path: string[]) {
     if (ctx.user.must_change_password && !['auth/me', 'auth/change-password', 'auth/logout'].includes(p)) {
       throw new HttpError(428, 'Please change your temporary password first');
     }
-    if (ctx.portal !== 'staff' && !p.startsWith('portal') && !p.startsWith('auth/') && !p.startsWith('notifications') && !p.startsWith('files') && !p.startsWith('pdf/') && p !== 'dashboard') {
+    if (ctx.portal !== 'staff' && !p.startsWith('portal') && !p.startsWith('auth/') && !p.startsWith('notifications') && !p.startsWith('files') && !p.startsWith('pdf/') && !p.startsWith('geo/') && p !== 'dashboard') {
       throw new HttpError(403, 'This area is not available in your portal');
     }
     const data = await rt.h({ ctx, p: params, b: body, qs, req });
