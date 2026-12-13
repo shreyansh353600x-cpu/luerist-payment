@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, fdt, title, Field, Select, Loading, Tabs, Modal, YesNo, AccountPicker, ErrorBox, AddressInput, Stat } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, fdt, title, Field, Select, Loading, Tabs, Modal, YesNo, AccountPicker, ErrorBox, AddressInput, Stat, SuperActions, useSuperDelete } from '../ui';
 
 function Secret({ label, value, note }: { label: string; value: string; note?: string }) {
   return (<><p>{label}</p><div className="secret">{value}</div>{note && <p className="small muted">{note}</p>}<button className="btn sm mt" onClick={() => navigator.clipboard?.writeText(value)}>Copy</button></>);
@@ -8,6 +8,7 @@ function Secret({ label, value, note }: { label: string; value: string; note?: s
 
 export function Users() {
   const { can, query, lookups, me } = useApp();
+  const del = useSuperDelete();
   const { data, reload } = useApi<any[]>('users');
   const [edit, setEdit] = useState<any>(null);
   const [secret, setSecret] = useState<any>(null);
@@ -55,6 +56,7 @@ export function Users() {
               {u.locked_until && new Date(u.locked_until) > new Date() && <button className="btn sm ghost" onClick={() => userAct(u, 'unlock')}>Unlock</button>}
               {u.totp_enabled && can('users', 'manage') && u.id !== me.user.id && <button className="btn sm ghost" onClick={() => userAct(u, '2fa')}>Reset 2FA</button>}
               <button className="btn sm ghost" onClick={() => setHist(u.id)}>History</button>
+              {u.id !== me.user.id && <SuperActions small onDelete={async () => { if (await del(`users/${u.id}`, `login @${u.username}`, 'The login is removed. Records they created stay.')) reload(); }} />}
             </div>) : null },
         ]} />
       </div>
@@ -179,8 +181,9 @@ export function Settings() {
   return (
     <div>
       <PageHead title="Settings" />
-      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration'], ...(me.user.is_super_admin ? [['import', 'Import from old app'] as [string, string]] : [])]} on={tab} set={setTab} />
+      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration'], ...(me.user.is_super_admin ? [['import', 'Import from old app'] as [string, string], ['reset', 'Reset data'] as [string, string]] : [])]} on={tab} set={setTab} />
       {tab === 'import' && <Importer />}
+      {tab === 'reset' && <ResetData />}
       {tab === 'business' && (
         <div className="card card-pad">
           <div className="form three">
@@ -462,6 +465,46 @@ function Importer() {
           <div className="row mt"><button className="btn primary" disabled={busy || !agree || !!pv.already_imported} onClick={runIt}>{busy ? 'Importing…' : 'Import now'}</button></div>
         </div>
       )}
+    </div>
+  );
+}
+
+
+// ───────────────────────── Reset all data (Super Admin) ─────────────────────────
+function ResetData() {
+  const { toast, reloadLookups, nav } = useApp();
+  const [v, setV] = useState<any>({ confirm: '', password: '', keep_staff_logins: false });
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<any>(null);
+  if (done) return (
+    <div className="card card-pad">
+      <h3>✓ All business data deleted</h3>
+      <p className="muted">The ERP is empty again — numbering starts from 0001. Your login, roles and settings are kept.</p>
+      <div className="small">Removed: {Object.entries(done.deleted || {}).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${n} ${k.replace(/_/g, ' ')}`).join(' · ') || 'nothing (it was already empty)'}</div>
+      <div className="row mt"><button className="btn primary" onClick={() => { reloadLookups(); nav('/'); window.location.reload(); }}>Start fresh</button></div>
+    </div>
+  );
+  return (
+    <div className="card card-pad" style={{ maxWidth: 760 }}>
+      <h3>Delete all data and start fresh</h3>
+      <div className="warn-box mt">
+        This permanently deletes <b>every</b> business record: contacts, manufacturers, orders, payments, expenses, loans & funding, transfers, trading, products, stock, sales, employees, events, documents, uploads and the ledger. Numbering restarts from 0001.
+        <div className="mt"><b>Kept:</b> Super Admin login(s), roles & permissions, business settings, expense categories, approval rules and the audit log. It cannot be undone.</div>
+      </div>
+      <div className="form mt" style={{ gridTemplateColumns: '1fr 1fr' }}>
+        <Field label="Also keep other staff logins?" hint="Manufacturer, supplier and wallet-holder logins are always removed with their contacts">
+          <YesNo value={!!v.keep_staff_logins} onChange={(x) => setV({ ...v, keep_staff_logins: x })} />
+        </Field>
+        <div />
+        <Field label={<>Type <b>DELETE ALL DATA</b></>} req><input value={v.confirm} onChange={(e) => setV({ ...v, confirm: e.target.value })} placeholder="DELETE ALL DATA" /></Field>
+        <Field label="Your password" req><input type="password" value={v.password} onChange={(e) => setV({ ...v, password: e.target.value })} autoComplete="current-password" /></Field>
+      </div>
+      <div className="row mt">
+        <button className="btn danger" disabled={busy || v.confirm.trim().toUpperCase() !== 'DELETE ALL DATA' || !v.password} onClick={async () => {
+          setBusy(true);
+          try { setDone(await post('settings/reset-data', v)); toast('All data deleted'); } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+        }}>{busy ? 'Deleting…' : 'Delete everything'}</button>
+      </div>
     </div>
   );
 }

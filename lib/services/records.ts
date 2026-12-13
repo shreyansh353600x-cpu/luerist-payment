@@ -135,7 +135,7 @@ export async function getRecord(ctx: Ctx, module: string, id: number) {
     r.movements = await q<any>(
       `select m.*, p.sku, p.name, p.shade, fl.name as from_name, tl.name as to_name from stock_movements m join products p on p.id = m.product_id
        left join locations fl on fl.id = m.from_location_id left join locations tl on tl.id = m.to_location_id
-       where m.ref_module = 'events' and m.ref_id = $1 order by m.id`,
+       where m.ref_module = 'events' and m.ref_id = $1 and m.deleted_at is null order by m.id`,
       [id],
     );
     r.sales = locId

@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qs, Seg, today, r2, DocLinks, PartyPicker } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qs, Seg, today, r2, DocLinks, PartyPicker, SuperActions, useSuperDelete } from '../ui';
 import { Statement } from './Finance';
 import { BillForm } from './Purchasing';
 
@@ -68,7 +68,8 @@ export function Ledger() {
   const [mod, setMod] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const { data: js } = useApi<any[]>(tab === 'journals' ? `ledger/journals${qs({ module: mod, from, to })}` : null, [tab, mod, from, to]);
+  const [showRev, setShowRev] = useState(false);
+  const { data: js } = useApi<any[]>(tab === 'journals' ? `ledger/journals${qs({ module: mod, from, to, show_reversed: showRev ? '1' : '' })}` : null, [tab, mod, from, to, showRev]);
   const { data: coa } = useApi<any[]>(tab === 'accounts' ? 'ledger/accounts' : null, [tab]);
   const [stmt, setStmt] = useState<any>(null);
   const [mj, setMj] = useState(false);
@@ -85,6 +86,7 @@ export function Ledger() {
             tools={<>
               <Select value={mod} onChange={setMod} options={['funding', 'transfers', 'trading', 'payments', 'expenses', 'transport', 'food', 'grn', 'billing', 'sales', 'inventory', 'accounts', 'wallets', 'ledger'].map((m) => [m, title(m)])} placeholder="All modules" />
               <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /><input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+              <label className="check small"><input type="checkbox" checked={showRev} onChange={(e) => setShowRev(e.target.checked)} /> Show deleted / reversed entries</label>
             </>}
             cols={[
               { k: 'txn_no', label: 'Txn ID', render: (r) => <span className="mono">{r.txn_no}</span> }, { k: 'entry_date', label: 'Date', render: (r) => fdate(r.entry_date) },
@@ -228,6 +230,8 @@ export function Billing() {
   const { data: bills, reload: reloadBills } = useApi<any[]>(tab === 'bills' && can('billing') ? 'purchase-bills' : null, [tab]);
   const { data: grns } = useApi<any[]>(tab === 'grns' && can('grn') ? 'grns' : null, [tab]);
   const [bill, setBill] = useState(false);
+  const [billEdit, setBillEdit] = useState<any>(null);
+  const del = useSuperDelete();
   const { run } = useAction();
   const ask = useAsk();
   const pdf = (type: string) => ({ k: 'pdf', label: '', render: (r: any) => <span onClick={(e) => e.stopPropagation()}><DocLinks type={type} id={r.id} /></span> });
@@ -247,9 +251,11 @@ export function Billing() {
         {tab === 'transfers' && <Table rows={trs} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'transfer_date', label: 'Date', render: (r) => fdate(r.transfer_date) }, { k: 'from_name', label: 'From' }, { k: 'to_name', label: 'To' }, { k: 'amount', label: 'Amount', money: true, sum: true }, pdf('transfer-voucher')]} />}
         {tab === 'grns' && <Table rows={grns} cols={[{ k: 'code', label: 'GRN', render: (r) => <span className="mono">{r.code}</span> }, { k: 'po_code', label: 'Order' }, { k: 'party_name', label: 'From' }, { k: 'receiving_date', label: 'Received', render: (r) => fdate(r.receiving_date) }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('grn')]} />}
         {tab === 'bills' && <Table rows={bills} exportSet="purchase_bills" cols={[{ k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> }, { k: 'bill_no', label: 'Vendor invoice' }, { k: 'bill_date', label: 'Date', render: (r) => fdate(r.bill_date) }, { k: 'party_name', label: 'Vendor' }, { k: 'po_code', label: 'Order' }, { k: 'gst_amount', label: 'GST', money: true, sum: true }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
-          { k: 'x', label: '', render: (r) => <span>{r.file_id && <a className="btn sm" href={`/api/files/${r.file_id}`} target="_blank" rel="noreferrer">Copy</a>} {r.status === 'posted' && can('billing', 'cancel') && <button className="btn sm ghost" onClick={async () => { const reason = await ask({ title: 'Cancel vendor bill', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`purchase-bills/${r.id}/cancel`, { reason }), 'Cancelled'))) reloadBills(); }}>Cancel</button>}</span> }]} />}
+          { k: 'x', label: '', render: (r) => <span>{r.file_id && <a className="btn sm" href={`/api/files/${r.file_id}`} target="_blank" rel="noreferrer">Copy</a>} {r.status === 'posted' && can('billing', 'cancel') && <button className="btn sm ghost" onClick={async () => { const reason = await ask({ title: 'Cancel vendor bill', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`purchase-bills/${r.id}/cancel`, { reason }), 'Cancelled'))) reloadBills(); }}>Cancel</button>}
+            {r.status === 'posted' && <SuperActions small onEdit={() => setBillEdit(r)} onDelete={async () => { if (await del(`purchase-bills/${r.id}`, `bill ${r.bill_no}`)) reloadBills(); }} />}</span> }]} />}
       </div>
       {bill && <BillForm onClose={() => setBill(false)} onDone={() => { setBill(false); setTab('bills'); reloadBills(); }} />}
+      {billEdit && <BillForm edit={billEdit} onClose={() => setBillEdit(null)} onDone={() => { setBillEdit(null); reloadBills(); }} />}
     </div>
   );
 }

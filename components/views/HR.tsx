@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import {
   useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, AccountPicker, FileField, Files,
-  Loading, Stat, today, r2, qty, DocLinks, Tabs, Modal, ErrorBox, AddressFields,
+  Loading, Stat, today, r2, qty, DocLinks, Tabs, Modal, ErrorBox, AddressFields, SuperActions, useSuperDelete,
 } from '../ui';
 import { ExpenseForm } from './Expenses';
 import { RecordDetail, SubmitWork } from './Records';
@@ -130,6 +130,7 @@ export function Employees() {
 
 function EmployeeDetail({ id, onClose }: { id: number; onClose: () => void }) {
   const { can } = useApp();
+  const del = useSuperDelete();
   const { data: e, reload, error } = useApi<any>(`hr/employees/${id}`, [id]);
   const { run, busy } = useAction();
   const [edit, setEdit] = useState(false);
@@ -138,7 +139,7 @@ function EmployeeDetail({ id, onClose }: { id: number; onClose: () => void }) {
   if (!e) return <Drawer title="Loading…" onClose={onClose}><Loading /></Drawer>;
   return (
     <Drawer wide title={e.full_name} sub={<>{e.code} · {e.designation || '—'} · {e.department || '—'} · <Badge s={e.status} /></>} onClose={onClose}
-      foot={<>{can('payroll', 'approve') && <button className="btn" onClick={() => setAdv({ amount: '', date: today() })}>Give salary advance</button>}<div className="spacer" />{can('employees', 'edit') && <button className="btn primary" onClick={() => setEdit(true)}>Edit</button>}</>}>
+      foot={<><SuperActions onDelete={async () => { if (await del(`hr/employees/${id}`, e.full_name, 'Their login is switched off. If salary was ever paid, the profile is hidden (payroll history stays); otherwise it is removed with attendance and leave.')) onClose(); }} />{can('payroll', 'approve') && <button className="btn" onClick={() => setAdv({ amount: '', date: today() })}>Give salary advance</button>}<div className="spacer" />{can('employees', 'edit') && <button className="btn primary" onClick={() => setEdit(true)}>Edit</button>}</>}>
       <div className="grid g4">
         {e.leave_balances.filter((l: any) => l.paid).map((l: any) => <Stat key={l.key} label={l.name} value={`${l.balance} left`} sub={`${l.used} used of ${l.quota}${l.pending ? ` · ${l.pending} pending` : ''}`} />)}
         {can('payroll', 'view') && <Stat label="Salary advance outstanding" value={inr0(e.advance_outstanding)} />}
@@ -245,6 +246,7 @@ export function Attendance() {
 
 export function Leaves() {
   const { can } = useApp();
+  const del = useSuperDelete();
   const [tab, setTab] = useState('pending');
   const { data, reload } = useApi<any[]>(`hr/leaves${tab === 'all' ? '' : `?status=${tab}`}`, [tab]);
   const { data: hol, reload: reloadHol } = useApi<any[]>('hr/holidays');
@@ -270,7 +272,8 @@ export function Leaves() {
             <div className="row">
               <button className="btn sm primary" disabled={busy} onClick={async () => { if (await run(() => post(`hr/leaves/${l.id}/approve`, {}), 'Leave approved')) reload(); }}>Approve</button>
               <button className="btn sm" disabled={busy} onClick={async () => { const n = await ask({ title: 'Reject leave', label: 'Reason', required: true }); if (n && (await run(() => post(`hr/leaves/${l.id}/reject`, { note: n }), 'Rejected'))) reload(); }}>Reject</button>
-            </div>) : l.status === 'approved' && can('leaves', 'cancel') ? <button className="btn sm ghost" onClick={async () => { if (await ask({ title: 'Cancel this approved leave?', danger: true })) { if (await run(() => post(`hr/leaves/${l.id}/cancel`, {}), 'Cancelled')) reload(); } }}>Cancel</button> : null },
+            </div>) : <div className="row">{l.status === 'approved' && can('leaves', 'cancel') && <button className="btn sm ghost" onClick={async () => { if (await ask({ title: 'Cancel this approved leave?', danger: true })) { if (await run(() => post(`hr/leaves/${l.id}/cancel`, {}), 'Cancelled')) reload(); } }}>Cancel</button>}
+              <SuperActions small onDelete={async () => { if (await del(`hr/leaves/${l.id}`, `leave ${l.code}`, 'The leave request and its attendance marks are removed.')) reload(); }} /></div> },
         ]} empty={<div className="empty">No leave requests</div>} />
       </div>
       <div className="grid g2 mt">

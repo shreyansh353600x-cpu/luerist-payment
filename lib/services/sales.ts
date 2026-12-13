@@ -81,8 +81,8 @@ export async function createSale(ctx: Ctx | null, b: any, opts: { system?: boole
     const total = r2(taxable + tax + shipping);
     const customerId = await findOrCreateCustomer(c, ctx, b);
     const biz = await getSetting<any>('business');
-    const code = await nextCode('SO', c, { fy: true, date });
-    const invoice = await nextCode('LU', c, { fy: true, date });
+    const code = b.__code || (await nextCode('SO', c, { fy: true, date }));
+    const invoice = b.__invoice || (await nextCode('LU', c, { fy: true, date }));
     const so = await one<any>(
       `insert into sales_orders(code, invoice_no, channel, source_order_id, customer_party_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, place_of_supply,
          order_date, status, payment_status, fulfilment_status, location_id, subtotal, discount_total, taxable_total, tax_total, shipping, total, payment_method, notes, created_by)
@@ -139,7 +139,7 @@ export async function createSale(ctx: Ctx | null, b: any, opts: { system?: boole
 export async function listSales(ctx: Ctx, f: any) {
   need(ctx, 'sales', 'view');
   const params: any[] = [];
-  const w: string[] = [];
+  const w: string[] = ['s.deleted_at is null'];
   if (f.channel) { params.push(f.channel); w.push(`s.channel = $${params.length}`); }
   if (f.status) { params.push(f.status); w.push(`s.status = $${params.length}`); }
   if (f.payment_status) { params.push(f.payment_status); w.push(`s.payment_status = $${params.length}`); }
@@ -159,12 +159,12 @@ export async function getSale(ctx: Ctx, id: number) {
   need(ctx, 'sales', 'view');
   const s = await one<any>(
     `select s.*, l.name as location_name, je.txn_no, u.full_name as created_by_name from sales_orders s left join locations l on l.id = s.location_id
-     left join journal_entries je on je.id = s.journal_entry_id left join users u on u.id = s.created_by where s.id = $1`,
+     left join journal_entries je on je.id = s.journal_entry_id left join users u on u.id = s.created_by where s.id = $1 and s.deleted_at is null`,
     [id],
   );
   if (!s) throw notFound('Sale');
   s.items = await q<any>(`select * from sales_items where sales_order_id = $1 order by id`, [id]);
-  s.payments = await q<any>(`select p.*, a.name as account_name from payments p left join accounts a on a.id = p.account_id where against_type = 'sales_order' and against_id = $1 order by id`, [id]);
+  s.payments = await q<any>(`select p.*, a.name as account_name from payments p left join accounts a on a.id = p.account_id where against_type = 'sales_order' and against_id = $1 and p.deleted_at is null order by id`, [id]);
   s.received = r2(s.payments.filter((p: any) => p.status === 'completed').reduce((t: number, p: any) => t + (p.direction === 'in' ? 1 : -1) * Number(p.amount), 0));
   s.balance = r2(Number(s.total) - s.received);
   return s;

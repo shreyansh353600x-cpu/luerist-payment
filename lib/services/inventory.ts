@@ -26,7 +26,7 @@ export async function listProducts(ctx: Ctx, f: any) {
        coalesce((select sum(si.qty) from sales_items si join sales_orders so on so.id = si.sales_order_id where si.product_id = p.id and so.status <> 'cancelled'),0) as sold,
        coalesce((select sum(b.qty * coalesce(bt.unit_cost, p.base_cost)) from stock_balances b left join batches bt on bt.id = b.batch_id where b.product_id = p.id),0) as stock_value
      from products p left join parties m on m.id = p.manufacturer_id
-     where ($3::text is null or p.category = $3) and ($4::text is null or lower(p.name || ' ' || p.sku || ' ' || coalesce(p.shade,'')) like $4)
+     where p.deleted_at is null and ($3::text is null or p.category = $3) and ($4::text is null or lower(p.name || ' ' || p.sku || ' ' || coalesce(p.shade,'')) like $4)
      order by p.category, p.name, p.shade`,
     [SELLABLE, t, f.category || null, f.q ? `%${String(f.q).toLowerCase()}%` : null],
   );
@@ -61,7 +61,7 @@ export async function saveProduct(ctx: Ctx, b: any, id?: number) {
 
 export async function listLocations() {
   return q<any>(
-    `select l.*, coalesce((select sum(qty) from stock_balances b where b.location_id = l.id),0) as units from locations l order by l.type, l.name`,
+    `select l.*, coalesce((select sum(qty) from stock_balances b where b.location_id = l.id),0) as units from locations l where l.active order by l.type, l.name`,
   );
 }
 
@@ -93,7 +93,7 @@ export async function listMovements(ctx: Ctx, f: any) {
     `select m.*, p.sku, p.name, p.shade, fl.name as from_name, tl.name as to_name, bt.batch_no, u.full_name as requested_by_name
      from stock_movements m join products p on p.id = m.product_id left join locations fl on fl.id = m.from_location_id
      left join locations tl on tl.id = m.to_location_id left join batches bt on bt.id = m.batch_id left join users u on u.id = m.requested_by
-     where ($1::int is null or m.product_id = $1) and ($2::text is null or m.ref_module = $2) and ($3::int is null or m.ref_id = $3)
+     where m.deleted_at is null and ($1::int is null or m.product_id = $1) and ($2::text is null or m.ref_module = $2) and ($3::int is null or m.ref_id = $3)
      order by m.id desc limit 1000`,
     [f.product_id ? Number(f.product_id) : null, f.ref_module || null, f.ref_id ? Number(f.ref_id) : null],
   );

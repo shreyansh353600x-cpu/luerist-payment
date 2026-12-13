@@ -613,3 +613,43 @@ export function AddressInput({ value, onChange, placeholder }: { value: string; 
     </div>
   );
 }
+
+// ───────────────────────── Super Admin edit / delete ─────────────────────────
+/** Returns a delete function for Super Admin: asks for a reason, explains what happens, posts to `${path}/delete`. */
+export function useSuperDelete() {
+  const ask = useAsk();
+  const { toast, bump } = useApp();
+  return async (path: string, label: string, note?: string, extra: any = {}) => {
+    const reason = await ask({
+      title: `Delete ${label}?`, danger: true, confirm: 'Delete', label: 'Reason (kept in the audit log)',
+      body: <div className="warn-box small">{note || 'Money and stock effects are reversed in the books (on the original date) and the record disappears from every list. The audit log keeps a copy.'}</div>,
+    });
+    if (reason === null) return false;
+    try {
+      await post(`${path}/delete`, { reason: reason || undefined, ...extra });
+      toast(`${label} deleted`);
+      bump();
+      return true;
+    } catch (e: any) {
+      toast(e.message, true);
+      return false;
+    }
+  };
+}
+
+export function useIsSuper() {
+  const { me } = useApp();
+  return !!me?.user?.is_super_admin;
+}
+
+/** Edit + Delete buttons that only the Super Admin sees. */
+export function SuperActions({ onEdit, onDelete, small }: { onEdit?: () => void; onDelete?: () => void; small?: boolean }) {
+  const sup = useIsSuper();
+  if (!sup) return null;
+  return (
+    <>
+      {onEdit && <button type="button" className={`btn ${small ? 'sm' : ''}`} onClick={(e) => { e.stopPropagation(); onEdit(); }}>✎ Edit</button>}
+      {onDelete && <button type="button" className={`btn danger ${small ? 'sm' : ''}`} onClick={(e) => { e.stopPropagation(); onDelete(); }}>Delete</button>}
+    </>
+  );
+}

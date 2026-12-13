@@ -104,7 +104,7 @@ export async function createExpense(ctx: Ctx, b: any, opts: { c?: Q } = {}) {
       const dup = await one<any>(`select code from expenses where vendor_party_id = $1 and details->>'bill_no' = $2 and status <> 'cancelled'`, [b.vendor_party_id, b.bill_no], c);
       if (dup) throw bad(`Duplicate: bill ${b.bill_no} from this vendor is already recorded as ${dup.code}`);
     }
-    const code = await nextCode('EXP', c, { fy: true, date });
+    const code = b.__code || (await nextCode('EXP', c, { fy: true, date }));
     const e = await one<any>(
       `insert into expenses(code, category, subcategory, title, description, vendor_party_id, vendor_name, expense_date, quantity, amount, tax_applicable, tax_rate, tax_amount,
          tax_recoverable, total, accounting_class, expense_account_id, department, related_module, related_id, related_label, purchase_order_id, details, pay_mode,
@@ -201,7 +201,7 @@ export async function listExpenses(ctx: Ctx, f: any) {
   const view = f.view || 'expenses';
   need(ctx, view, 'view');
   const params: any[] = [];
-  const w: string[] = [];
+  const w: string[] = ['e.deleted_at is null'];
   if (view === 'transport') w.push(`e.category = 'Transport'`);
   else if (view === 'food') w.push(`e.category = 'Food'`);
   else if (f.category) { params.push(f.category); w.push(`e.category = $${params.length}`); }
@@ -236,6 +236,6 @@ export async function getExpense(ctx: Ctx, id: number) {
   );
   if (!e) throw notFound('Expense');
   if (e.created_by !== ctx.user.id) need(ctx, moduleForCategory(e.category), 'view');
-  e.payments = await q<any>(`select pm.*, a.name as account_name from payments pm left join accounts a on a.id = pm.account_id where against_type = 'expense' and against_id = $1 order by id`, [id]);
+  e.payments = await q<any>(`select pm.*, a.name as account_name from payments pm left join accounts a on a.id = pm.account_id where against_type = 'expense' and against_id = $1 and pm.deleted_at is null order by id`, [id]);
   return e;
 }

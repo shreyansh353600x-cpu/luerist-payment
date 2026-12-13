@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, AccountPicker, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, AccountPicker, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput, SuperActions, useSuperDelete } from '../ui';
 
 const CHANNELS: [string, string][] = [['college_stall', 'College stall'], ['exhibition', 'Exhibition'], ['offline', 'Offline'], ['direct', 'Direct order'], ['wholesale', 'Wholesale'], ['website', 'Website'], ['other', 'Other']];
 
@@ -46,10 +46,19 @@ export function SalesList() {
   );
 }
 
-export function SaleForm() {
+export function SaleForm({ id }: { id?: number } = {}) {
   const { lookups, nav, can, query } = useApp();
   const { run, busy } = useAction();
   const biz = lookups?.business || {};
+  const { data: old } = useApi<any>(id ? `sales/${id}` : null, [id]);
+  React.useEffect(() => {
+    if (!old) return;
+    const inclusive = old.items.every((i: any) => Math.abs(Number(i.qty) * Number(i.unit_price) - Number(i.discount) - Number(i.total)) < 0.05);
+    setV({ channel: old.channel, order_date: old.order_date, location_id: old.location_id, customer_name: old.customer_name, customer_phone: old.customer_phone, customer_email: old.customer_email,
+      customer_address: old.customer_address, customer_gstin: old.customer_gstin, place_of_supply: old.place_of_supply, source_order_id: old.source_order_id, shipping: old.shipping, notes: old.notes,
+      payment_method: old.payment_method, prices_include_tax: inclusive, payment: { received: false },
+      items: old.items.map((i: any) => ({ product_id: i.product_id, qty: Number(i.qty) - Number(i.returned_qty || 0), unit_price: i.unit_price, discount: i.discount })).filter((i: any) => i.qty > 0) });
+  }, [old]);
   const [v, setV] = useState<any>({ channel: 'college_stall', order_date: today(), prices_include_tax: true, place_of_supply: biz.state || 'Delhi', items: [{ product_id: '', qty: 1, unit_price: '', discount: 0 }], payment: { received: true, method: 'UPI' }, location_id: query.get('location') || undefined });
   const products: any[] = (lookups?.products || []).filter((p: any) => p.status === 'active');
   const locs: any[] = (lookups?.locations || []).filter((l: any) => ['warehouse', 'stall', 'event'].includes(l.type));
@@ -68,16 +77,18 @@ export function SaleForm() {
   const tax = r2(lines.reduce((s: number, l: any) => s + l.tax, 0));
   const total = r2(taxable + tax + Number(v.shipping || 0));
   const save = async () => {
-    const body = { ...v, items: v.items.filter((i: any) => i.product_id), payment: v.payment.received ? { ...v.payment, amount: v.payment.amount || total } : undefined };
-    const r: any = await run(() => post('sales', body), 'Sale recorded');
+    const body = { ...v, items: v.items.filter((i: any) => i.product_id), payment: !id && v.payment.received ? { ...v.payment, amount: v.payment.amount || total } : undefined };
+    const r: any = await run(() => (id ? post(`sales/${id}/edit`, body) : post('sales', body)), id ? 'Sale corrected — invoice number kept' : 'Sale recorded');
     if (r) nav(`/sales/${r.id}`);
   };
+  if (id && !old) return <Loading />;
   return (
     <div>
-      <PageHead title="Record sale" crumbs={[['Sales', '/sales'], ['New']]}>
-        <button className="btn" onClick={() => nav('/sales')}>Cancel</button>
-        <button className="btn primary" disabled={busy} onClick={save}>Save & generate invoice</button>
+      <PageHead title={id ? `Edit ${old.invoice_no}` : 'Record sale'} crumbs={[['Sales', '/sales'], [id ? old.invoice_no : 'New']]}>
+        <button className="btn" onClick={() => nav(id ? `/sales/${id}` : '/sales')}>Cancel</button>
+        <button className="btn primary" disabled={busy} onClick={save}>{id ? 'Save changes' : 'Save & generate invoice'}</button>
       </PageHead>
+      {id && <div className="warn-box" style={{ marginBottom: 12 }}>Saving reverses the old invoice (revenue, GST, stock and cost) and posts the corrected one with the same invoice number. Money already received stays with this sale.</div>}
       <div className="grid g3">
         <div className="stack span2">
           <div className="card card-pad">
@@ -128,7 +139,7 @@ export function SaleForm() {
             <Field label="Shipping charged"><input type="number" value={v.shipping || ''} onChange={(e) => setV({ ...v, shipping: e.target.value })} /></Field>
             <div className="row between mt"><b>Invoice total</b><b style={{ fontSize: 22, color: 'var(--brand)' }}>{inr(total)}</b></div>
           </div>
-          <div className="card card-pad">
+          {id ? <div className="card card-pad"><h3>Payment</h3><div className="small muted">Payments already recorded stay linked to this sale. Use “Receive payment” on the sale page for more.</div></div> : <div className="card card-pad">
             <h3>Payment</h3>
             <Field label="Payment received now?"><YesNo value={v.payment.received} onChange={(x) => setV({ ...v, payment: { ...v.payment, received: x } })} /></Field>
             {v.payment.received && (
@@ -139,7 +150,7 @@ export function SaleForm() {
                 <Field label="Reference"><input value={v.payment.reference || ''} onChange={(e) => setV({ ...v, payment: { ...v.payment, reference: e.target.value } })} /></Field>
               </div>
             )}
-          </div>
+          </div>}
           <div className="card card-pad"><Field label="Notes"><textarea value={v.notes || ''} onChange={(e) => setV({ ...v, notes: e.target.value })} /></Field></div>
         </div>
       </div>
@@ -148,7 +159,8 @@ export function SaleForm() {
 }
 
 export function SaleDetail({ id }: { id: number }) {
-  const { can } = useApp();
+  const { can, nav } = useApp();
+  const del = useSuperDelete();
   const { data: s, reload, error } = useApi<any>(`sales/${id}`, [id]);
   const { run, busy } = useAction();
   const [pay, setPay] = useState<any>(null);
@@ -166,6 +178,7 @@ export function SaleDetail({ id }: { id: number }) {
         {s.status !== 'cancelled' && s.balance > 0.5 && can('sales', 'edit') && <button className="btn primary" onClick={() => setPay({ amount: s.balance, pay_date: today() })}>Receive payment</button>}
         {s.status !== 'cancelled' && can('sales', 'cancel') && returnable.length > 0 && <button className="btn" onClick={() => setRet({ condition: 'restock', date: today(), items: returnable.map((i: any) => ({ sales_item_id: i.id, qty: '' })), refund_now: s.received > 0 })}>Return some items</button>}
         {s.status !== 'cancelled' && can('sales', 'cancel') && <button className="btn danger" onClick={() => setCancel({ restock: true, refund: s.received > 0 ? { amount: s.received } : null })}>Cancel whole sale</button>}
+        <SuperActions onEdit={s.status !== 'cancelled' ? () => nav(`/sales/${id}/edit`) : undefined} onDelete={async () => { if (await del(`sales/${id}`, s.invoice_no, 'Revenue, GST, cost and stock are reversed, any money received for it is reversed too, and the invoice disappears.')) nav('/sales'); }} />
       </PageHead>
       <div className="grid g4">
         <Stat hero label="Invoice total" value={inr(s.total)} sub={`Taxable ${inr(s.taxable_total)} + GST ${inr(s.tax_total)}`} />

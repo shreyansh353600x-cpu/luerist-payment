@@ -19,6 +19,7 @@ import * as REC from './services/records';
 import * as HR from './services/hr';
 import * as GEO from './services/geo';
 import * as IMP from './services/importer';
+import * as SA from './services/superadmin';
 import { MODULE_DEFS } from './modulesConfig';
 import { renderDocument } from './pdf';
 import { exportData } from './export';
@@ -45,6 +46,34 @@ r('POST', 'auth/2fa/enable', async ({ ctx, b }) => A.enable2fa(ctx, b.code));
 r('POST', 'auth/2fa/disable', async ({ ctx, b }) => A.disable2fa(ctx, b.password));
 r('GET', 'auth/login-history', async ({ ctx, qs }) => A.loginHistory(ctx, qs));
 
+// ── Super Admin: edit / delete anything (registered first so they win over generic ":action" routes) ──
+r('POST', 'payments/:id/edit', async ({ ctx, p, b }) => SA.editPayment(ctx, id(p), b));
+r('POST', 'payments/:id/delete', async ({ ctx, p, b }) => SA.deletePayment(ctx, id(p), b));
+r('POST', 'expenses/:id/edit', async ({ ctx, p, b }) => SA.editApprovedExpense(ctx, id(p), b));
+r('POST', 'expenses/:id/delete', async ({ ctx, p, b }) => SA.deleteExpense(ctx, id(p), b));
+r('POST', 'transfers/:id/edit', async ({ ctx, p, b }) => SA.editTransfer(ctx, id(p), b));
+r('POST', 'transfers/:id/delete', async ({ ctx, p, b }) => SA.deleteTransfer(ctx, id(p), b));
+r('POST', 'trading/entries/:id/edit', async ({ ctx, p, b }) => SA.editTradingEntry(ctx, id(p), b));
+r('POST', 'trading/entries/:id/delete', async ({ ctx, p, b }) => SA.deleteTradingEntry(ctx, id(p), b));
+r('POST', 'funding/repayments/:id/edit', async ({ ctx, p, b }) => SA.editRepayment(ctx, id(p), b));
+r('POST', 'funding/repayments/:id/delete', async ({ ctx, p, b }) => SA.deleteRepayment(ctx, id(p), b));
+r('POST', 'funding/:id/edit', async ({ ctx, p, b }) => SA.editFunding(ctx, id(p), b));
+r('POST', 'funding/:id/delete', async ({ ctx, p, b }) => SA.deleteFunding(ctx, id(p), b));
+r('POST', 'sales/:id/edit', async ({ ctx, p, b }) => SA.editSale(ctx, id(p), b));
+r('POST', 'sales/:id/delete', async ({ ctx, p, b }) => SA.deleteSale(ctx, id(p), b));
+r('POST', 'grns/:id/edit', async ({ ctx, p, b }) => SA.editGRN(ctx, id(p), b));
+r('POST', 'grns/:id/delete', async ({ ctx, p, b }) => SA.deleteGRN(ctx, id(p), b));
+r('POST', 'purchase-bills/:id/edit', async ({ ctx, p, b }) => SA.editBill(ctx, id(p), b));
+r('POST', 'purchase-bills/:id/delete', async ({ ctx, p, b }) => SA.deleteBill(ctx, id(p), b));
+r('POST', 'stock/movements/:id/delete', async ({ ctx, p, b }) => SA.deleteMovement(ctx, id(p), b));
+r('POST', 'products/:id/delete', async ({ ctx, p, b }) => SA.deleteProduct(ctx, id(p), b));
+r('POST', 'accounts/:id/delete', async ({ ctx, p, b }) => SA.deleteMoneyAccount(ctx, id(p), b));
+r('POST', 'locations/:id/delete', async ({ ctx, p, b }) => SA.deleteLocation(ctx, id(p), b));
+r('POST', 'hr/employees/:id/delete', async ({ ctx, p, b }) => SA.deleteEmployee(ctx, id(p), b));
+r('POST', 'hr/leaves/:id/delete', async ({ ctx, p, b }) => SA.deleteLeave(ctx, id(p), b));
+r('POST', 'users/:id/delete', async ({ ctx, p, b }) => SA.deleteUser(ctx, id(p), b));
+r('POST', 'settings/reset-data', async ({ ctx, b }) => SA.resetAllData(ctx, b));
+
 // ── workspace ──
 r('GET', 'dashboard', async ({ ctx, qs }) => { refreshAlerts().catch(() => {}); return R.dashboard(ctx, qs); });
 r('GET', 'search', async ({ ctx, qs }) => X.globalSearch(ctx, qs.q));
@@ -55,7 +84,7 @@ r('GET', 'lookups', async ({ ctx }) => {
   out.money_accounts = await q(`select id, code, name, subtype, party_id from accounts where is_money and active order by subtype, name`);
   out.locations = await q(`select id, name, type from locations where active order by type, name`);
   out.parties = await q(`select id, code, name, categories, phone, gstin, mfr_status, supplier_status from parties where status <> 'inactive' order by name`);
-  out.products = await q(`select id, sku, name, category, variant, shade, size, unit, selling_price, mrp, gst_rate, base_cost, max_discount, status from products order by name, shade`);
+  out.products = await q(`select id, sku, name, category, variant, shade, size, unit, selling_price, mrp, gst_rate, base_cost, max_discount, status from products where deleted_at is null order by name, shade`);
   out.expense_categories = (await getSetting<any[]>('expense_categories')) || EXPENSE_CATEGORIES;
   out.roles = await q(`select key, name, portal from roles order by id`);
   if (can(ctx, 'ledger', 'view') || can(ctx, 'ledger', 'create')) out.accounts = await q(`select id, code, name, type, subtype, is_money from accounts where active order by code`);
@@ -345,6 +374,8 @@ export async function handle(req: NextRequest, path: string[]) {
       if (txt.length > 2_000_000) throw new HttpError(413, 'Request too large');
       body = txt ? JSON.parse(txt) : {};
     }
+    // keys starting with "__" are internal (used when the Super Admin edits a record) and never accepted from the browser
+    if (body && typeof body === 'object' && !Array.isArray(body)) for (const k of Object.keys(body)) if (k.startsWith('__')) delete body[k];
     const qs = Object.fromEntries(req.nextUrl.searchParams.entries());
 
     // public endpoints that need custom handling

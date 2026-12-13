@@ -786,4 +786,22 @@ create table if not exists geo_cache (key text primary key, value jsonb not null
       }
     },
   },
+  {
+    version: 3,
+    name: 'Super Admin edit/delete everywhere: soft-delete columns',
+    sql: `
+alter table payments add column if not exists deleted_at timestamptz;
+alter table expenses add column if not exists deleted_at timestamptz;
+alter table transfers add column if not exists deleted_at timestamptz;
+alter table funding_sources add column if not exists deleted_at timestamptz;
+alter table funding_repayments add column if not exists deleted_at timestamptz;
+alter table trading_entries add column if not exists deleted_at timestamptz;
+alter table sales_orders add column if not exists deleted_at timestamptz;
+alter table grns add column if not exists deleted_at timestamptz;
+alter table purchase_bills add column if not exists deleted_at timestamptz;
+alter table stock_movements add column if not exists deleted_at timestamptz;
+alter table products add column if not exists deleted_at timestamptz;
+alter table employees add column if not exists deleted_at timestamptz;
+`,
+  },
 ];

@@ -32,7 +32,7 @@ export async function listEmployees(ctx: Ctx, f: any) {
        a.check_in as today_in, a.check_out as today_out, a.status as today_status
      from employees e left join employees m on m.id = e.reporting_manager_id left join users u on u.id = e.user_id
      left join attendance a on a.employee_id = e.id and a.day = $1
-     where ($2::text is null or e.status = $2) order by e.status, e.full_name`,
+     where e.deleted_at is null and ($2::text is null or e.status = $2) order by e.status, e.full_name`,
     [today(), f.status || null],
   );
   if (!can(ctx, 'payroll', 'view')) for (const r of rows) { delete r.fixed_salary; delete r.bank_details; }
@@ -53,7 +53,7 @@ export async function getEmployee(ctx: Ctx, id: number) {
     q<any>(`select * from leave_requests where employee_id = $1 order by id desc limit 50`, [id]),
     can(ctx, 'payroll', 'view') || self ? q<any>(`select ps.*, r.period, r.code as run_code, r.status as run_status from payslips ps join payroll_runs r on r.id = ps.run_id where ps.employee_id = $1 order by r.period desc`, [id]) : Promise.resolve([]),
     e.user_id ? q<any>(`select id, code, title, status, due_date, data->>'priority' as priority from records where module = 'tasks' and user_id = $1 and deleted_at is null order by due_date nulls last limit 100`, [e.user_id]) : Promise.resolve([]),
-    e.party_id ? q<any>(`select id, code, title, category, expense_date, total, status, payment_status from expenses where paid_personally_by = $1 order by id desc limit 50`, [e.party_id]) : Promise.resolve([]),
+    e.party_id ? q<any>(`select id, code, title, category, expense_date, total, status, payment_status from expenses where paid_personally_by = $1 and deleted_at is null order by id desc limit 50`, [e.party_id]) : Promise.resolve([]),
   ]);
   const files = e.documents?.length ? await q<any>(`select id, name, mime, size, created_at from files where id = any($1)`, [e.documents]) : [];
   const balances = await leaveBalances(id);
@@ -211,7 +211,7 @@ export async function attendanceMonth(ctx: Ctx, f: any) {
     if (!me) throw forbidden();
     empFilter = me.id;
   }
-  const emps = await q<any>(`select id, code, full_name, department, status, joining_date from employees where ($1::int is null or id = $1) and (status = 'active' or id = $1) order by full_name`, [empFilter]);
+  const emps = await q<any>(`select id, code, full_name, department, status, joining_date from employees where deleted_at is null and ($1::int is null or id = $1) and (status = 'active' or id = $1) order by full_name`, [empFilter]);
   const rows = await q<any>(`select a.*, to_char(a.day,'YYYY-MM-DD') as d from attendance a where to_char(a.day,'YYYY-MM') = $1 and ($2::int is null or a.employee_id = $2)`, [month, empFilter]);
   const hol = await q<any>(`select to_char(day,'YYYY-MM-DD') as d, name from holidays where to_char(day,'YYYY-MM') = $1`, [month]);
   const s = await hrSettings();

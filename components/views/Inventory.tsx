@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg } from '../ui';
+import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg, SuperActions, useSuperDelete } from '../ui';
 
 const CATEGORIES = ['Sunscreen', 'Lip Gloss', 'Lip Tint', 'Lip Balm', 'Lip Oil', 'Accessories', 'Packaging Materials', 'Other Products'];
 const MOVES: [string, string][] = [
@@ -10,13 +10,14 @@ const MOVES: [string, string][] = [
 ];
 
 function ProductForm({ init, onClose, onDone }: any) {
+  const del = useSuperDelete();
   const { lookups, reloadLookups } = useApp();
   const { run, busy } = useAction();
   const [v, setV] = useState<any>({ unit: 'pcs', gst_rate: 18, status: 'active', ...init });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   return (
     <Drawer title={v.id ? `Edit ${v.sku}` : 'New product'} onClose={onClose} wide
-      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { const r = await run(() => (v.id ? patch(`products/${v.id}`, v) : post('products', v)), 'Product saved'); if (r) { reloadLookups(); onDone(); } }}>Save</button></>}>
+      foot={<>{v.id && <SuperActions onDelete={async () => { if (await del(`products/${v.id}`, v.name, 'Products with history are hidden (their past sales and orders stay). Products never used are removed completely. Stock must be zero first.')) { reloadLookups(); onDone(); } }} />}<div className="spacer" /><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { const r = await run(() => (v.id ? patch(`products/${v.id}`, v) : post('products', v)), 'Product saved'); if (r) { reloadLookups(); onDone(); } }}>Save</button></>}>
       <div className="form three">
         <Field label="SKU" req><input value={v.sku || ''} onChange={(e) => setV({ ...v, sku: e.target.value.toUpperCase() })} /></Field>
         <Field label="Product name" req><input value={v.name || ''} onChange={s('name')} /></Field>
@@ -92,6 +93,7 @@ export function Inventory() {
   const { data: locs, reload: reloadLocs } = useApi<any[]>(tab === 'locations' ? 'locations' : null, [tab]);
   const { data: hist } = useApi<any[]>(batch ? `stock/batches/${batch.id}/history` : null, [batch]);
   const { run, busy } = useAction();
+  const del = useSuperDelete();
   const totals = (products || []).reduce((a, p) => ({ avail: a.avail + Number(p.available), value: a.value + Number(p.stock_value), low: a.low + (Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level) ? 1 : 0), dmg: a.dmg + Number(p.damaged) }), { avail: 0, value: 0, low: 0, dmg: 0 });
   const t = today();
   const in90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
@@ -149,6 +151,7 @@ export function Inventory() {
             { k: 'name', label: 'Product', render: (r) => <div>{r.name}{r.shade ? ` – ${r.shade}` : ''}<div className="small muted">{r.batch_no}</div></div> },
             { k: 'qty', label: 'Qty', num: true }, { k: 'from_name', label: 'From', render: (r) => r.from_name || '—' }, { k: 'to_name', label: 'To', render: (r) => r.to_name || '—' },
             { k: 'reason', label: 'Reason' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
+            { k: 'x', label: '', render: (r) => ['inventory', 'events', null, ''].includes(r.ref_module) && ['completed', 'pending_approval'].includes(r.status) ? <SuperActions small onDelete={async () => { if (await del(`stock/movements/${r.id}`, r.code, 'The stock goes back to how it was before this movement (any write-off value is reversed too).')) { reload(); } }} /> : null },
           ]} />
         </div>
       )}
@@ -165,7 +168,8 @@ export function Inventory() {
       {tab === 'locations' && (
         <div className="card">
           <div className="card-head"><h3>Warehouses & stock locations</h3>{can('inventory', 'manage') && <button className="btn sm" onClick={() => setLoc({ type: 'warehouse' })}>+ Location</button>}</div>
-          <Table search={false} rows={locs} cols={[{ k: 'name', label: 'Location' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'address', label: 'Address' }, { k: 'units', label: 'Units', num: true, sum: true }]} />
+          <Table search={false} rows={locs} cols={[{ k: 'name', label: 'Location' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'address', label: 'Address' }, { k: 'units', label: 'Units', num: true, sum: true },
+            { k: 'x', label: '', render: (r) => <SuperActions small onDelete={async () => { if (await del(`locations/${r.id}`, r.name, 'Only an empty location can be deleted.')) { reloadLocs(); reloadLookups(); } }} /> }]} />
         </div>
       )}
       {prod && <ProductForm init={prod} onClose={() => setProd(null)} onDone={() => { setProd(null); reload(); }} />}

@@ -116,7 +116,7 @@ export async function createFunding(ctx: Ctx, b: any) {
     }
 
     const prefix = kind === 'loan' ? 'LN' : kind === 'borrowing' ? 'BR' : kind === 'savings' ? 'SV' : 'FND';
-    const code = await nextCode(prefix, c);
+    const code = b.__code || (await nextCode(prefix, c));
     const liabilityId = liabilitySubtype ? await acct(liabilitySubtype, c) : null;
     const f = await one<any>(
       `insert into funding_sources(code, kind, party_id, title, taken_by, amount, received_date, receiving_account_id, liability_account_id, purpose,
@@ -149,7 +149,7 @@ export async function listFunding(ctx: Ctx, f: any) {
       coalesce((select sum(interest) from funding_repayments r where r.funding_id = fs.id and r.status='completed'),0) as interest_paid,
       (select min(due_date) from loan_schedule s where s.funding_id = fs.id and s.status in ('due','partial')) as next_due
      from funding_sources fs left join parties p on p.id = fs.party_id left join accounts a on a.id = fs.receiving_account_id
-     where ($1::text is null or fs.kind = $1) order by fs.received_date desc, fs.id desc`,
+     where fs.deleted_at is null and ($1::text is null or fs.kind = $1) order by fs.received_date desc, fs.id desc`,
     [f.kind || null],
   );
   const t = today();
@@ -165,7 +165,7 @@ export async function listFunding(ctx: Ctx, f: any) {
       coalesce(sum(amount) filter (where kind='borrowing' and status <> 'cancelled'),0) as borrowed,
       coalesce(sum(amount) filter (where kind in ('owner_capital','additional_capital','investment') and status <> 'cancelled'),0) as capital,
       coalesce(sum(amount) filter (where kind='savings' and status <> 'cancelled'),0) as savings
-     from funding_sources`,
+     from funding_sources where deleted_at is null`,
   );
   const outstanding = await one<any>(
     `select coalesce(sum(l.credit-l.debit) filter (where a.subtype='loan'),0) as loan_outstanding,
@@ -189,7 +189,7 @@ export async function getFunding(ctx: Ctx, id: number) {
   const f = await one<any>(
     `select fs.*, p.name as party_name, p.phone as party_phone, a.name as account_name, je.txn_no
      from funding_sources fs left join parties p on p.id = fs.party_id left join accounts a on a.id = fs.receiving_account_id
-     left join journal_entries je on je.id = fs.journal_entry_id where fs.id = $1`,
+     left join journal_entries je on je.id = fs.journal_entry_id where fs.id = $1 and fs.deleted_at is null`,
     [id],
   );
   if (!f) throw notFound('Funding record');
@@ -199,7 +199,7 @@ export async function getFunding(ctx: Ctx, id: number) {
   }));
   const repayments = await q<any>(
     `select r.*, coalesce(a.name, 'Paid personally by ' || pp.name) as account_name, je.txn_no from funding_repayments r left join accounts a on a.id = r.paid_from_account_id left join parties pp on pp.id = r.paid_personally_by
-     left join journal_entries je on je.id = r.journal_entry_id where r.funding_id = $1 order by r.pay_date desc, r.id desc`,
+     left join journal_entries je on je.id = r.journal_entry_id where r.funding_id = $1 and r.deleted_at is null order by r.pay_date desc, r.id desc`,
     [id],
   );
   const liability = f.liability_account_id ? await partyPayable((await one<any>(`select subtype from accounts where id=$1`, [f.liability_account_id]))!.subtype, f.party_id) : 0;
@@ -269,7 +269,7 @@ export async function repayFunding(ctx: Ctx, id: number, b: any) {
     }
     if (principal <= 0 && interest <= 0 && charges <= 0) throw bad('Nothing to pay');
     const total = r2(principal + interest + charges);
-    const code = await nextCode('RP', c, { fy: true, date });
+    const code = b.__code || (await nextCode('RP', c, { fy: true, date }));
     const r = await one<any>(
       `insert into funding_repayments(code, funding_id, schedule_id, pay_date, amount, principal, interest, charges, paid_from_account_id, paid_personally_by, mode, reference, kind, allocation, notes, created_by)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning *`,

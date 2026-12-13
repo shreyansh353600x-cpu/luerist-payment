@@ -68,7 +68,7 @@ export async function portalSummary(ctx: Ctx) {
     const payments = await q<any>(
       `select pm.id, pm.code, pm.pay_date, pm.amount, pm.mode, pm.reference, pm.direction, pm.against_type, pm.against_id, po.code as order_code
        from payments pm left join purchase_orders po on po.id = pm.against_id and pm.against_type = 'purchase_order'
-       where pm.party_id = $1 and pm.status = 'completed' order by pm.pay_date desc, pm.id desc`,
+       where pm.party_id = $1 and pm.status = 'completed' and pm.deleted_at is null order by pm.pay_date desc, pm.id desc`,
       [pid],
     );
     const totalValue = r2(orders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + Number(o.total), 0));
@@ -87,7 +87,7 @@ export async function portalSummary(ctx: Ctx) {
       const requests = await q<any>(
         `select pm.*, p.name as party_name, po.code as order_code from payments pm left join parties p on p.id = pm.party_id
          left join purchase_orders po on po.id = pm.against_id and pm.against_type = 'purchase_order'
-         where pm.assigned_to_party = $1 order by case when pm.status = 'approved' then 0 when pm.status = 'submitted' then 1 else 2 end, pm.id desc limit 100`,
+         where pm.assigned_to_party = $1 and pm.deleted_at is null order by case when pm.status = 'approved' then 0 when pm.status = 'submitted' then 1 else 2 end, pm.id desc limit 100`,
         [pid],
       );
       const fund = await q<any>(`select id, code, amount, status, description, decision_note, created_at from approvals where type = 'fund_request' and record_id = $1 order by id desc limit 20`, [pid]);
@@ -176,9 +176,9 @@ export async function listJournals(ctx: Ctx, f: any) {
     `select e.*, u.full_name as created_by_name, (select sum(debit) from journal_lines l where l.entry_id = e.id) as amount
      from journal_entries e left join users u on u.id = e.created_by
      where ($1::text is null or e.source_module = $1) and ($2::date is null or e.entry_date >= $2) and ($3::date is null or e.entry_date <= $3)
-       and ($4::text is null or e.txn_no ilike $4 or e.narration ilike $4)
+       and ($4::text is null or e.txn_no ilike $4 or e.narration ilike $4) and ($5::boolean or e.status = 'posted')
      order by e.id desc limit 500`,
-    [f.module || null, f.from || null, f.to || null, f.q ? `%${f.q}%` : null],
+    [f.module || null, f.from || null, f.to || null, f.q ? `%${f.q}%` : null, f.show_reversed === '1'],
   );
 }
 
@@ -286,32 +286,32 @@ export async function globalSearch(ctx: Ctx, term: string) {
   if (String(term || '').length < 2) return [];
   const out: any[] = [];
   if (can(ctx, 'contacts', 'view') || can(ctx, 'manufacturers', 'view') || can(ctx, 'suppliers', 'view')) {
-    for (const p of await q<any>(`select id, code, name, categories from parties where lower(name) like $1 or lower(code) like $1 or coalesce(phone,'') like $1 limit 6`, [t])) {
+    for (const p of await q<any>(`select id, code, name, categories from parties where deleted_at is null and (lower(name) like $1 or lower(code) like $1 or coalesce(phone,'') like $1) limit 6`, [t])) {
       out.push({ type: 'Contact', label: `${p.name}`, sub: `${p.code} · ${p.categories.join(', ')}`, link: `/contacts/${p.id}` });
     }
   }
   if (can(ctx, 'purchase_orders', 'view')) {
-    for (const p of await q<any>(`select po.id, po.code, p.name, po.status from purchase_orders po join parties p on p.id = po.party_id where lower(po.code) like $1 or lower(p.name) like $1 limit 6`, [t])) {
+    for (const p of await q<any>(`select po.id, po.code, p.name, po.status from purchase_orders po join parties p on p.id = po.party_id where po.deleted_at is null and (lower(po.code) like $1 or lower(p.name) like $1) limit 6`, [t])) {
       out.push({ type: 'Order', label: p.code, sub: `${p.name} · ${p.status}`, link: `/purchase-orders/${p.id}` });
     }
   }
   if (can(ctx, 'sales', 'view')) {
-    for (const s of await q<any>(`select id, invoice_no, customer_name, total from sales_orders where lower(invoice_no) like $1 or lower(coalesce(customer_name,'')) like $1 limit 6`, [t])) {
+    for (const s of await q<any>(`select id, invoice_no, customer_name, total from sales_orders where deleted_at is null and (lower(invoice_no) like $1 or lower(coalesce(customer_name,'')) like $1) limit 6`, [t])) {
       out.push({ type: 'Sale', label: s.invoice_no, sub: `${s.customer_name || ''} · ₹${s.total}`, link: `/sales/${s.id}` });
     }
   }
   if (can(ctx, 'inventory', 'view') || can(ctx, 'sales', 'view')) {
-    for (const p of await q<any>(`select id, sku, name, shade from products where lower(sku || ' ' || name || ' ' || coalesce(shade,'')) like $1 limit 6`, [t])) {
+    for (const p of await q<any>(`select id, sku, name, shade from products where deleted_at is null and lower(sku || ' ' || name || ' ' || coalesce(shade,'')) like $1 limit 6`, [t])) {
       out.push({ type: 'Product', label: `${p.name}${p.shade ? ' – ' + p.shade : ''}`, sub: p.sku, link: `/inventory?product=${p.id}` });
     }
   }
   if (can(ctx, 'payments', 'view')) {
-    for (const p of await q<any>(`select id, code, amount, reference from payments where lower(code) like $1 or lower(coalesce(reference,'')) like $1 limit 5`, [t])) {
+    for (const p of await q<any>(`select id, code, amount, reference from payments where deleted_at is null and (lower(code) like $1 or lower(coalesce(reference,'')) like $1) limit 5`, [t])) {
       out.push({ type: 'Payment', label: p.code, sub: `₹${p.amount}${p.reference ? ' · ' + p.reference : ''}`, link: `/payments?open=${p.id}` });
     }
   }
   if (can(ctx, 'expenses', 'view')) {
-    for (const e of await q<any>(`select id, code, title, total from expenses where lower(code) like $1 or lower(title) like $1 limit 5`, [t])) {
+    for (const e of await q<any>(`select id, code, title, total from expenses where deleted_at is null and (lower(code) like $1 or lower(title) like $1) limit 5`, [t])) {
       out.push({ type: 'Expense', label: e.code, sub: `${e.title} · ₹${e.total}`, link: `/expenses?open=${e.id}` });
     }
   }

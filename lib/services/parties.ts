@@ -72,11 +72,11 @@ export async function getParty(ctx: Ctx, id: number) {
        from purchase_orders po where po.party_id = $1 and po.deleted_at is null order by po.id desc`, [id]),
     q<any>(
       `select pm.*, a.name as account_name from payments pm left join accounts a on a.id = pm.account_id
-       where pm.party_id = $1 or pm.paid_personally_by = $1 or pm.assigned_to_party = $1 order by pm.id desc limit 200`, [id]),
+       where pm.deleted_at is null and (pm.party_id = $1 or pm.paid_personally_by = $1 or pm.assigned_to_party = $1) order by pm.id desc limit 200`, [id]),
     q<any>(`select id, username, full_name, status, last_login_at from users where party_id = $1`, [id]),
     one<any>(`select * from accounts where party_id = $1 and subtype = 'wallet'`, [id]),
-    q<any>(`select id, code, title, category, expense_date, total, status, payment_status from expenses where vendor_party_id = $1 order by id desc limit 100`, [id]),
-    q<any>(`select id, code, invoice_no, order_date, total, status, payment_status from sales_orders where customer_party_id = $1 order by id desc limit 100`, [id]),
+    q<any>(`select id, code, title, category, expense_date, total, status, payment_status from expenses where vendor_party_id = $1 and deleted_at is null order by id desc limit 100`, [id]),
+    q<any>(`select id, code, invoice_no, order_date, total, status, payment_status from sales_orders where customer_party_id = $1 and deleted_at is null order by id desc limit 100`, [id]),
   ]);
   const ap = await partyPayable('ap', id);
   const grnb = await partyPayable('grnb', id);

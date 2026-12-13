@@ -307,6 +307,13 @@ export async function purgePO(c: Q, ctx: Ctx, po: any, opts: { force?: boolean; 
   };
   if (!linked) {
     await cancelApprovals();
+    const history = await one<any>(`select (select count(*) from grns where po_id = $1) + (select count(*) from purchase_bills where po_id = $1) + (select count(*) from payments where against_type = 'purchase_order' and against_id = $1) as n`, [po.id], c);
+    if (Number(history.n) > 0) {
+      // only reversed / cancelled entries remain: keep them for the audit trail and hide the order
+      await c.query(`update purchase_orders set status = 'cancelled', deleted_at = now(), updated_at = now() where id = $1`, [po.id]);
+      await audit(ctx, 'delete', 'purchase_orders', 'purchase_order', po.code, po, null, reason, c);
+      return { mode: 'deleted' as const };
+    }
     await c.query(`delete from po_change_requests where po_id = $1`, [po.id]);
     await c.query(`delete from po_status_history where po_id = $1`, [po.id]);
     await c.query(`delete from po_items where po_id = $1`, [po.id]);
@@ -411,11 +418,11 @@ export async function getPO(ctx: Ctx, id: number, partyScope?: number) {
   const [items, hist, grns, bills, payments, changes, expenses] = await Promise.all([
     q<any>(`select * from po_items where po_id = $1 order by id`, [id]),
     q<any>(`select * from po_status_history where po_id = $1 order by id`, [id]),
-    q<any>(`select g.*, l.name as location_name from grns g left join locations l on l.id = g.location_id where g.po_id = $1 order by g.id`, [id]),
-    q<any>(`select * from purchase_bills where po_id = $1 order by id`, [id]),
-    q<any>(`select pm.*, a.name as account_name, wh.name as assigned_name from payments pm left join accounts a on a.id = pm.account_id left join parties wh on wh.id = pm.assigned_to_party where against_type = 'purchase_order' and against_id = $1 order by id`, [id]),
+    q<any>(`select g.*, l.name as location_name from grns g left join locations l on l.id = g.location_id where g.po_id = $1 and g.deleted_at is null order by g.id`, [id]),
+    q<any>(`select * from purchase_bills where po_id = $1 and deleted_at is null order by id`, [id]),
+    q<any>(`select pm.*, a.name as account_name, wh.name as assigned_name from payments pm left join accounts a on a.id = pm.account_id left join parties wh on wh.id = pm.assigned_to_party where pm.deleted_at is null and against_type = 'purchase_order' and against_id = $1 order by id`, [id]),
     q<any>(`select * from po_change_requests where po_id = $1 order by id desc`, [id]),
-    partyScope ? Promise.resolve([]) : q<any>(`select id, code, category, title, total, status, payment_status, details from expenses where purchase_order_id = $1 or (related_module = 'purchase_orders' and related_id = $1) order by id`, [id]),
+    partyScope ? Promise.resolve([]) : q<any>(`select id, code, category, title, total, status, payment_status, details from expenses where deleted_at is null and (purchase_order_id = $1 or (related_module = 'purchase_orders' and related_id = $1)) order by id`, [id]),
   ]);
   const paidOut = payments.filter((p) => p.status === 'completed' && p.direction === 'out').reduce((s, p) => s + Number(p.amount), 0);
   const refunds = payments.filter((p) => p.status === 'completed' && p.direction === 'in').reduce((s, p) => s + Number(p.amount), 0);
@@ -504,7 +511,7 @@ export async function createGRN(ctx: Ctx, b: any) {
     const loc = await one<any>(`select * from locations where id = $1`, [Number(b.location_id)], c);
     if (!loc) throw bad('Choose the receiving location');
     const damagedLoc = await one<any>(`select id from locations where type = 'damaged' order by id limit 1`, [], c);
-    const code = await nextCode('GRN', c, { fy: true, date });
+    const code = b.__code || (await nextCode('GRN', c, { fy: true, date }));
     const items = (b.items || []).filter((x: any) => Number(x.received_qty) > 0 || Number(x.dispatched_qty) > 0);
     if (!items.length) throw bad('Enter received quantities');
     let shortage = 0;
@@ -594,7 +601,7 @@ export async function listGRNs(ctx: Ctx, f: any) {
        (select sum(received_qty) from grn_items i where i.grn_id = g.id) as received, (select sum(accepted_qty) from grn_items i where i.grn_id = g.id) as accepted,
        (select sum(missing_qty) from grn_items i where i.grn_id = g.id) as missing, (select sum(damaged_qty) from grn_items i where i.grn_id = g.id) as damaged
      from grns g left join purchase_orders po on po.id = g.po_id left join parties p on p.id = g.party_id left join locations l on l.id = g.location_id
-     where ($1::int is null or g.po_id = $1) order by g.id desc limit 500`,
+     where g.deleted_at is null and ($1::int is null or g.po_id = $1) order by g.id desc limit 500`,
     [f.po_id ? Number(f.po_id) : null],
   );
 }
@@ -629,7 +636,7 @@ export async function createPurchaseBill(ctx: Ctx, b: any) {
     if (total <= 0) throw bad('Bill amount is required');
     const dup = await one<any>(`select code from purchase_bills where party_id = $1 and lower(bill_no) = lower($2) and status = 'posted'`, [partyId, b.bill_no], c);
     if (dup) throw bad(`Duplicate: this vendor bill is already recorded as ${dup.code}`);
-    const code = await nextCode('PB', c, { fy: true, date });
+    const code = b.__code || (await nextCode('PB', c, { fy: true, date }));
     const bill = await one<any>(
       `insert into purchase_bills(code, po_id, party_id, bill_no, bill_date, goods_value, other_charges, gst_amount, total, file_id, notes, created_by)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
@@ -654,7 +661,7 @@ export async function cancelPurchaseBill(ctx: Ctx, id: number, reason: string) {
     const bill = await one<any>(`select * from purchase_bills where id = $1 for update`, [id], c);
     if (!bill || bill.status !== 'posted') throw bad('Bill not found or already cancelled');
     await reverse(c, ctx, bill.journal_entry_id, reason);
-    await c.query(`update purchase_bills set status = 'cancelled' where id = $1`, [id]);
+    await c.query(`update purchase_bills set status = 'cancelled', bill_no = bill_no || '~v' || id where id = $1`, [id]);
     return { ok: true };
   });
 }
@@ -663,7 +670,7 @@ export async function listPurchaseBills(ctx: Ctx, f: any) {
   need(ctx, 'billing', 'view');
   return q<any>(
     `select b.*, p.name as party_name, po.code as po_code, je.txn_no from purchase_bills b join parties p on p.id = b.party_id
-     left join purchase_orders po on po.id = b.po_id left join journal_entries je on je.id = b.journal_entry_id order by b.id desc limit 500`,
+     left join purchase_orders po on po.id = b.po_id left join journal_entries je on je.id = b.journal_entry_id where b.deleted_at is null order by b.id desc limit 500`,
   );
 }
 

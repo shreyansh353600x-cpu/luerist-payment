@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, PartyPicker, FileField, Files, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, PartyPicker, FileField, Files, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput, SuperActions, useSuperDelete } from '../ui';
 import { PaymentForm } from './Finance';
 import { ExpenseForm } from './Expenses';
 
@@ -236,6 +236,9 @@ export function PODetail({ id }: { id: number }) {
   const [pay, setPay] = useState(false);
   const [transport, setTransport] = useState(false);
   const [cr, setCr] = useState<any>(null);
+  const [grnEdit, setGrnEdit] = useState<any>(null);
+  const [billEdit, setBillEdit] = useState<any>(null);
+  const del = useSuperDelete();
   if (error) return <ErrorBox error={error} />;
   if (!po) return <Loading />;
   const locked = !['draft', 'rejected'].includes(po.status);
@@ -329,9 +332,11 @@ export function PODetail({ id }: { id: number }) {
             </div>
           )) : <div className="small muted">No payments yet</div>}
           <div className="section-title">Goods receipts</div>
-          {po.grns.length ? po.grns.map((g: any) => <div key={g.id} className="row between small" style={{ padding: '5px 0' }}><span className="mono">{g.code}</span><span>{fdate(g.receiving_date)} · {g.location_name} <Badge s={g.status} /> <a href={`/api/pdf/grn/${g.id}`} target="_blank" rel="noreferrer">PDF</a></span></div>) : <div className="small muted">Nothing received yet</div>}
+          {po.grns.length ? po.grns.map((g: any) => <div key={g.id} className="row between small" style={{ padding: '5px 0' }}><span className="mono">{g.code}</span><span className="row" style={{ gap: 6 }}>{fdate(g.receiving_date)} · {g.location_name} <Badge s={g.status} /> <a href={`/api/pdf/grn/${g.id}`} target="_blank" rel="noreferrer">PDF</a>
+            {g.status !== 'reversed' && <SuperActions small onEdit={async () => { try { setGrnEdit(await get(`grns/${g.id}`)); } catch (e: any) { toast(e.message, true); } }} onDelete={async () => { if (await del(`grns/${g.id}`, g.code, 'The received stock is removed and the goods-received entry is reversed.')) reload(); }} />}</span></div>) : <div className="small muted">Nothing received yet</div>}
           <div className="section-title">Vendor bills</div>
-          {po.bills.length ? po.bills.map((b: any) => <div key={b.id} className="row between small" style={{ padding: '5px 0' }}><span>{b.bill_no} · {fdate(b.bill_date)}</span><span>{inr(b.total)} <Badge s={b.status} /></span></div>) : <div className="small muted">No bill recorded</div>}
+          {po.bills.length ? po.bills.map((b: any) => <div key={b.id} className="row between small" style={{ padding: '5px 0' }}><span>{b.bill_no} · {fdate(b.bill_date)}</span><span className="row" style={{ gap: 6 }}>{inr(b.total)} <Badge s={b.status} />
+            {b.status === 'posted' && <SuperActions small onEdit={() => setBillEdit(b)} onDelete={async () => { if (await del(`purchase-bills/${b.id}`, `bill ${b.bill_no}`)) reload(); }} />}</span></div>) : <div className="small muted">No bill recorded</div>}
           <div className="section-title">Linked transport & expenses</div>
           {po.expenses.length ? po.expenses.map((e: any) => <div key={e.id} className="row between small" style={{ padding: '5px 0', cursor: 'pointer' }} onClick={() => nav(`/${e.category === 'Transport' ? 'transport' : 'expenses'}?open=${e.id}`)}><span>{e.code} · {e.title}</span><span>{inr(e.total)} <Badge s={e.payment_status} /></span></div>) : <div className="small muted">None</div>}
         </div>
@@ -342,6 +347,8 @@ export function PODetail({ id }: { id: number }) {
         </div>
       )}
       {grn && <GRNForm po={po} onClose={() => setGrn(false)} onDone={() => { setGrn(false); reload(); }} />}
+      {grnEdit && <GRNForm po={po} edit={grnEdit} onClose={() => setGrnEdit(null)} onDone={() => { setGrnEdit(null); reload(); }} />}
+      {billEdit && <BillForm po={po} edit={billEdit} onClose={() => setBillEdit(null)} onDone={() => { setBillEdit(null); reload(); }} />}
       {bill && <BillForm po={po} onClose={() => setBill(false)} onDone={() => { setBill(false); reload(); }} />}
       {pay && <PaymentForm init={{ against_type: 'purchase_order', against_id: po.id, against_label: `${po.code} · ${po.party_name}`, amount: po.pending > 0 ? po.pending : '' }} onClose={() => setPay(false)} onDone={() => { setPay(false); reload(); }} />}
       {transport && <ExpenseForm init={{ category: 'Transport', related_module: 'purchase_orders', related_id: po.id, purchase_order_id: po.id, related_label: `${po.code} · ${po.party_name}`, title: `Transport for ${po.code}`, details: { transport_type: po.order_type === 'manufacturing' ? 'Manufacturer Transportation' : 'Supplier Transportation', destination: po.delivery_location } }} onClose={() => setTransport(false)} onDone={() => { setTransport(false); reload(); }} />}
@@ -362,17 +369,21 @@ export function PODetail({ id }: { id: number }) {
   );
 }
 
-export function GRNForm({ po, onClose, onDone }: { po: any; onClose: () => void; onDone: () => void }) {
+export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () => void; onDone: () => void; edit?: any }) {
   const { lookups, reloadLookups } = useApp();
   const { run, busy } = useAction();
-  const [v, setV] = useState<any>({ po_id: po.id, receiving_date: today(), location_id: (lookups?.locations || []).find((l: any) => l.type === 'warehouse')?.id || '',
+  const [v, setV] = useState<any>(edit
+    ? { po_id: po.id, receiving_date: edit.receiving_date, dispatch_date: edit.dispatch_date, location_id: edit.location_id, received_by: edit.received_by, transport_details: edit.transport_details, challan_file_id: edit.challan_file_id, notes: edit.notes,
+        items: po.items.map((i: any) => { const o = edit.items.find((x: any) => x.po_item_id === i.id); return { po_item_id: i.id, product_id: o?.product_id || i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: Number(i.received_qty) - Number(o?.received_qty || 0), dispatched_qty: o?.dispatched_qty ?? 0, received_qty: o?.received_qty ?? 0, damaged_qty: o?.damaged_qty ?? 0, batch_no: o && o.batch_no !== edit.code ? o.batch_no : '', mfg_date: o?.mfg_date || '', expiry_date: o?.expiry_date || '' }; }) }
+    : { po_id: po.id, receiving_date: today(), location_id: (lookups?.locations || []).find((l: any) => l.type === 'warehouse')?.id || '',
     items: po.items.map((i: any) => { const left = Math.max(0, Number(i.quantity) - Number(i.received_qty)); return { po_item_id: i.id, product_id: i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: i.received_qty, dispatched_qty: left, received_qty: left, damaged_qty: 0, batch_no: '', mfg_date: '', expiry_date: '' }; }) });
   const [newProd, setNewProd] = useState<any>(null);
   const set = (i: number, p: any) => setV({ ...v, items: v.items.map((x: any, j: number) => (j === i ? { ...x, ...p } : x)) });
   const products: any[] = lookups?.products || [];
   const totals = v.items.reduce((a: any, i: any) => ({ d: a.d + Number(i.dispatched_qty || 0), r: a.r + Number(i.received_qty || 0), dmg: a.dmg + Number(i.damaged_qty || 0) }), { d: 0, r: 0, dmg: 0 });
   return (
-    <Drawer title={`Goods receipt · ${po.code}`} onClose={onClose} wide foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => post('grns', v), 'Goods received — stock updated')) && onDone()}>Record receipt</button></>}>
+    <Drawer title={edit ? `Edit ${edit.code}` : `Goods receipt · ${po.code}`} onClose={onClose} wide foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => (edit ? post(`grns/${edit.id}/edit`, v) : post('grns', v)), edit ? 'Goods receipt corrected — stock updated' : 'Goods received — stock updated')) && onDone()}>{edit ? 'Save changes' : 'Record receipt'}</button></>}>
+      {edit && <div className="warn-box" style={{ marginBottom: 12 }}>Saving removes the stock from the old receipt and records it again with these quantities (same GRN number).</div>}
       <div className="form three">
         <Field label="Received on" req><input type="date" value={v.receiving_date} onChange={(e) => setV({ ...v, receiving_date: e.target.value })} /></Field>
         <Field label="Dispatched on"><input type="date" value={v.dispatch_date || ''} onChange={(e) => setV({ ...v, dispatch_date: e.target.value })} /></Field>
@@ -440,16 +451,17 @@ function ProductQuick({ name, onClose, onDone }: any) {
   );
 }
 
-export function BillForm({ po, onClose, onDone }: { po?: any; onClose: () => void; onDone: () => void }) {
+export function BillForm({ po, onClose, onDone, edit }: { po?: any; onClose: () => void; onDone: () => void; edit?: any }) {
   const { run, busy } = useAction();
   const accepted = po ? r2(po.items.reduce((s: number, i: any) => s + Number(i.accepted_qty) * Number(i.unit_price), 0)) : 0;
-  const [v, setV] = useState<any>({ po_id: po?.id, party_id: po?.party_id, bill_date: today(), goods_value: accepted || '', gst_amount: po?.gst_applicable ? r2((accepted * Number(po.gst_rate)) / 100) : '' });
+  const [v, setV] = useState<any>(edit ? { bill_no: edit.bill_no, bill_date: edit.bill_date, goods_value: edit.goods_value, other_charges: edit.other_charges, gst_amount: edit.gst_amount, file_id: edit.file_id, notes: edit.notes, party_id: edit.party_id, po_id: edit.po_id }
+    : { po_id: po?.id, party_id: po?.party_id, bill_date: today(), goods_value: accepted || '', gst_amount: po?.gst_applicable ? r2((accepted * Number(po.gst_rate)) / 100) : '' });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   return (
-    <Drawer title="Record vendor bill" sub="The manufacturer’s / supplier’s own invoice — uploaded and recorded, never re-issued by LUÉRIST" onClose={onClose}
-      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => post('purchase-bills', v), 'Bill recorded')) && onDone()}>Save</button></>}>
+    <Drawer title={edit ? `Edit bill ${edit.bill_no}` : 'Record vendor bill'} sub="The manufacturer’s / supplier’s own invoice — uploaded and recorded, never re-issued by LUÉRIST" onClose={onClose}
+      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => (edit ? post(`purchase-bills/${edit.id}/edit`, v) : post('purchase-bills', v)), edit ? 'Bill corrected' : 'Bill recorded')) && onDone()}>Save</button></>}>
       <div className="form">
-        {!po && <Field label="Vendor" req full><PartyPicker value={v.party_id} onChange={(x) => setV({ ...v, party_id: x })} category={['manufacturer', 'supplier']} /></Field>}
+        {!po && !edit && <Field label="Vendor" req full><PartyPicker value={v.party_id} onChange={(x) => setV({ ...v, party_id: x })} category={['manufacturer', 'supplier']} /></Field>}
         <Field label="Vendor invoice number" req><input value={v.bill_no || ''} onChange={s('bill_no')} /></Field>
         <Field label="Invoice date" req><input type="date" value={v.bill_date} onChange={s('bill_date')} /></Field>
         <Field label="Goods value (taxable)" hint={po ? `Accepted goods at order rates: ${inr(accepted)}` : undefined}><input type="number" value={v.goods_value} onChange={s('goods_value')} /></Field>
@@ -465,7 +477,8 @@ export function BillForm({ po, onClose, onDone }: { po?: any; onClose: () => voi
 
 export function GRNList() {
   const { nav } = useApp();
-  const { data } = useApi<any[]>('grns');
+  const { data, reload } = useApi<any[]>('grns');
+  const del = useSuperDelete();
   const [open, setOpen] = useState<number | null>(null);
   const { data: g } = useApi<any>(open ? `grns/${open}` : null, [open]);
   return (
@@ -480,7 +493,7 @@ export function GRNList() {
         ]} />
       </div>
       {open && (
-        <Drawer title={g?.code || 'GRN'} sub={g && `${g.po_code} · ${g.party_name}`} onClose={() => setOpen(null)} wide foot={g && <><DocLinks type="grn" id={g.id} /><button className="btn" onClick={() => nav(`/purchase-orders/${g.po_id}`)}>Open order</button></>}>
+        <Drawer title={g?.code || 'GRN'} sub={g && `${g.po_code} · ${g.party_name}`} onClose={() => setOpen(null)} wide foot={g && <><DocLinks type="grn" id={g.id} /><button className="btn" onClick={() => nav(`/purchase-orders/${g.po_id}`)}>Open order {g.status !== 'reversed' ? '(edit from there)' : ''}</button>{g.status !== 'reversed' && <SuperActions onDelete={async () => { if (await del(`grns/${g.id}`, g.code, 'The received stock is removed and the goods-received entry is reversed.')) { setOpen(null); reload(); } }} />}</>}>
           {!g ? <Loading /> : (
             <div className="stack">
               <KV items={[['Status', <Badge key="s" s={g.status} />], ['Received on', fdate(g.receiving_date)], ['Dispatched on', fdate(g.dispatch_date)], ['Location', g.location_name], ['Received by', g.received_by], ['Transport', g.transport_details], ['Ledger txn', g.txn_no], ['Notes', g.notes]]} />

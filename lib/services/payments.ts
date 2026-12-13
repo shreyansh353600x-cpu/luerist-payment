@@ -156,7 +156,7 @@ export async function createPayment(ctx: Ctx, b: any, opts: { c?: Q; skipApprova
       const dup = await one<any>(`select code from payments where reference = $1 and status in ('completed','submitted','approved','pending_approval') and direction = $2 and amount = $3`, [b.reference, direction, amount], c);
       if (dup && !b.allow_duplicate) throw bad(`Possible duplicate: payment ${dup.code} already uses reference ${b.reference}`);
     }
-    const code = await nextCode(direction === 'out' ? 'PV' : 'RV', c, { fy: true, date });
+    const code = b.__code || (await nextCode(direction === 'out' ? 'PV' : 'RV', c, { fy: true, date }));
     const p = await one<any>(
       `insert into payments(code, direction, pay_date, pay_time, party_id, account_id, paid_personally_by, amount, mode, reference, purpose, against_type, against_id,
          status, assigned_to_party, requested_by, proof_file_id, notes, created_by)
@@ -186,7 +186,7 @@ export async function createPayment(ctx: Ctx, b: any, opts: { c?: Q; skipApprova
 export async function listPayments(ctx: Ctx, f: any) {
   need(ctx, 'payments', 'view');
   const params: any[] = [];
-  const w: string[] = [];
+  const w: string[] = ['pm.deleted_at is null'];
   if (f.status) { params.push(f.status); w.push(`pm.status = $${params.length}`); }
   if (f.direction) { params.push(f.direction); w.push(`pm.direction = $${params.length}`); }
   if (f.party_id) { params.push(Number(f.party_id)); w.push(`(pm.party_id = $${params.length} or pm.assigned_to_party = $${params.length} or pm.paid_personally_by = $${params.length})`); }

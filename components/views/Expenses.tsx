@@ -1,13 +1,13 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, title, Field, Select, YesNo, AccountPicker, PartyPicker, FileField, Files, Loading, today, r2, DocLinks, Seg, qs, Stat, inr0, AddressInput } from '../ui';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, title, Field, Select, YesNo, AccountPicker, PartyPicker, FileField, Files, Loading, today, r2, DocLinks, Seg, qs, Stat, inr0, AddressInput, SuperActions, useSuperDelete } from '../ui';
 import { PaymentForm } from './Finance';
 
 const TRANSPORT_TYPES = ['Employee Travel', 'Founder / Management Travel', 'Manufacturer Transportation', 'Supplier Transportation', 'Product Delivery', 'Stock Transfer', 'Event Transportation', 'Influencer Product Shipment', 'Document Collection', 'Material Pickup', 'Other Business Transport'];
 const RELATED: [string, string][] = [['purchase_orders', 'Manufacturer / supplier order'], ['events', 'Event / stall'], ['influencers', 'Influencer collaboration'], ['campaigns', 'Ad campaign'], ['technology', 'Website / software'], ['documents', 'Document'], ['compliance', 'Compliance / renewal'], ['meeting', 'Meeting / trip'], ['department', 'Department'], ['other', 'Other']];
 const RECORD_LINKS = ['events', 'influencers', 'campaigns', 'technology', 'documents', 'compliance'];
 
-export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
+export function ExpenseForm({ init = {}, onClose, onDone, editId, superEdit }: any) {
   const { lookups, can } = useApp();
   const { run, busy } = useAction();
   const [v, setV] = useState<any>({ expense_date: today(), pay_mode: 'later', accounting_class: 'operating', tax_applicable: false, tax_recoverable: true, details: {}, ...init });
@@ -25,12 +25,12 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
   const mod = transport ? 'transport' : food ? 'food' : 'expenses';
   const save = async (extra: any) => {
     const body = { ...v, amount: autoAmount || v.amount, ...extra };
-    const r = await run(() => (editId ? patch(`expenses/${editId}`, { ...body, submit: !extra.save_as_draft }) : post('expenses', body)), extra.save_as_draft ? 'Draft saved' : 'Expense submitted');
+    const r = await run(() => (superEdit ? post(`expenses/${editId}/edit`, body) : editId ? patch(`expenses/${editId}`, { ...body, submit: !extra.save_as_draft }) : post('expenses', body)), superEdit ? 'Expense corrected' : extra.save_as_draft ? 'Draft saved' : 'Expense submitted');
     if (r) onDone(r);
   };
   return (
     <Drawer title={editId ? 'Edit expense' : transport ? 'New transport record' : food ? 'New food expense' : 'New business expense'} onClose={onClose} wide
-      foot={<>
+      foot={superEdit ? <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={() => save({})}>Save changes</button></> : <>
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn" disabled={busy} onClick={() => save({ save_as_draft: true })}>Save draft</button>
         {can(mod, 'approve') && <button className="btn" disabled={busy} onClick={() => save({ approve_now: true })}>Submit & approve</button>}
@@ -132,7 +132,9 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId }: any) {
 }
 
 export function ExpenseDetail({ id, onClose }: { id: number; onClose: () => void }) {
-  const { can } = useApp();
+  const { can, me } = useApp();
+  const del = useSuperDelete();
+  const [superEdit, setSuperEdit] = useState(false);
   const { data: e, reload } = useApi<any>(`expenses/${id}`, [id]);
   const { run, busy } = useAction();
   const ask = useAsk();
@@ -158,7 +160,9 @@ export function ExpenseDetail({ id, onClose }: { id: number; onClose: () => void
         {['draft', 'rejected'].includes(e.status) && can(mod, 'submit') && <button className="btn primary" disabled={busy} onClick={() => act('submit')}>Submit</button>}
         {['draft', 'pending_approval', 'rejected'].includes(e.status) && can(mod, 'cancel') && <button className="btn danger" onClick={() => act('cancel')}>Cancel</button>}
         {e.status === 'approved' && e.payment_status !== 'paid' && can('payments', 'create') && <button className="btn primary" onClick={() => setPay(true)}>Record payment</button>}
-        {e.status === 'approved' && can(mod, 'cancel') && <button className="btn danger" onClick={() => act('reverse')}>Reverse</button>}
+        {e.status === 'approved' && can(mod, 'cancel') && !me.user.is_super_admin && <button className="btn danger" onClick={() => act('reverse')}>Reverse</button>}
+        <div className="spacer" />
+        {e.status !== 'cancelled' && <SuperActions onEdit={['draft', 'rejected'].includes(e.status) ? undefined : () => setSuperEdit(true)} onDelete={async () => { if (await del(`expenses/${id}`, e.code, 'The expense and any payments made for it are reversed in the books, and it disappears from every list.')) onClose(); }} />}
       </>}>
       <div className="stack">
         <div className="row"><Badge s={e.status} /><Badge s={e.payment_status} />{e.txn_no && <span className="chip mono">{e.txn_no}</span>}</div>
@@ -183,6 +187,7 @@ export function ExpenseDetail({ id, onClose }: { id: number; onClose: () => void
       </div>
       {pay && <PaymentForm init={{ against_type: 'expense', against_id: e.id, against_label: `${e.code} · ${e.title}`, amount: r2(Number(e.total) - e.payments.filter((p: any) => p.status === 'completed').reduce((s: number, p: any) => s + Number(p.amount), 0)), party_id: e.vendor_party_id }} onClose={() => setPay(false)} onDone={() => { setPay(false); reload(); }} />}
       {edit && <ExpenseForm editId={e.id} init={{ ...e, details: e.details || {} }} onClose={() => setEdit(false)} onDone={() => { setEdit(false); reload(); }} />}
+      {superEdit && <ExpenseForm superEdit editId={e.id} init={{ ...e, details: e.details || {} }} onClose={() => setSuperEdit(false)} onDone={() => { setSuperEdit(false); onClose(); }} />}
     </Drawer>
   );
 }

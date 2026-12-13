@@ -135,7 +135,7 @@ export async function dashboard(ctx: Ctx, f: any) {
               coalesce(sum(amount) filter (where kind='loan' and status <> 'cancelled'),0) as loans,
               coalesce(sum(amount) filter (where kind in ('owner_capital','additional_capital','investment') and status <> 'cancelled'),0) as investment,
               coalesce(sum(amount) filter (where kind='borrowing' and status <> 'cancelled'),0) as borrowed
-       from funding_sources`,
+       from funding_sources where deleted_at is null`,
     );
     const cash = await one<any>(`select coalesce(sum(l.debit - l.credit),0) as b from journal_lines l join accounts a on a.id = l.account_id where a.is_money`);
     const walletCash = B('wallet');

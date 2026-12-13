@@ -89,7 +89,7 @@ export async function createTransfer(ctx: Ctx, b: any, opts: { c?: Q; approveNow
     const from = await moneyAccount(b.from_account_id, c);
     const to = await moneyAccount(b.to_account_id, c);
     const date = needDate(b.transfer_date || today(), 'transfer date');
-    const code = await nextCode('TRF', c, { fy: true, date });
+    const code = b.__code || (await nextCode('TRF', c, { fy: true, date }));
     const t = await one<any>(
       `insert into transfers(code, transfer_date, transfer_time, from_account_id, to_account_id, amount, charges, purpose, mode, reference, status, proof_file_id, notes, created_by)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *`,
@@ -128,7 +128,7 @@ export async function listTransfers(ctx: Ctx, f: any) {
     `select t.*, fa.name as from_name, ta.name as to_name, u.full_name as created_by_name, je.txn_no
      from transfers t join accounts fa on fa.id = t.from_account_id join accounts ta on ta.id = t.to_account_id
      left join users u on u.id = t.created_by left join journal_entries je on je.id = t.journal_entry_id
-     where ($1::text is null or t.status = $1) and ($2::int is null or t.from_account_id = $2 or t.to_account_id = $2)
+     where t.deleted_at is null and ($1::text is null or t.status = $1) and ($2::int is null or t.from_account_id = $2 or t.to_account_id = $2)
      order by t.id desc limit 500`,
     [f.status || null, f.account_id ? Number(f.account_id) : null],
   );
@@ -172,7 +172,7 @@ export async function tradingOverview(ctx: Ctx, f: any) {
     ? await q<any>(
         `select t.*, a.name as account_name, je.txn_no from trading_entries t join accounts a on a.id = t.account_id
          left join journal_entries je on je.id = t.journal_entry_id
-         where t.account_id = any($1) and ($2::int is null or t.account_id = $2) order by t.entry_date desc, t.id desc limit 1000`,
+         where t.deleted_at is null and t.account_id = any($1) and ($2::int is null or t.account_id = $2) order by t.entry_date desc, t.id desc limit 1000`,
         [ids, f.account_id ? Number(f.account_id) : null],
       )
     : [];

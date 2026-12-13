@@ -309,7 +309,7 @@ function Router() {
       return b ? <PODetail id={Number(b)} /> : <POList />;
     case 'grn': return <GRNList />;
     case 'inventory': return <Inventory />;
-    case 'sales': return b === 'new' ? <SaleForm /> : b ? <SaleDetail id={Number(b)} /> : <SalesList />;
+    case 'sales': return b === 'new' ? <SaleForm /> : b && c === 'edit' ? <SaleForm key={`edit-${b}`} id={Number(b)} /> : b ? <SaleDetail id={Number(b)} /> : <SalesList />;
     case 'ledger': return <Ledger />;
     case 'reports': return <Reports />;
     case 'billing': return <Billing />;

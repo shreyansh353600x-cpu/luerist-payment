@@ -1,8 +1,8 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  useApi, useApp, useAction, useAsk, post, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, compact, fdate, fdt, title, Tabs, Field, Select, YesNo,
-  AccountPicker, PartyPicker, FileField, Files, Stat, Loading, BarChart, today, r2, qty, DocLinks, Seg, qs, ErrorBox,
+  useApi, useApp, useAction, useAsk, post, get, patch, PageHead, Table, Badge, Drawer, KV, inr, inr0, compact, fdate, fdt, title, Tabs, Field, Select, YesNo,
+  AccountPicker, PartyPicker, FileField, Files, Stat, Loading, BarChart, today, r2, qty, DocLinks, Seg, qs, ErrorBox, SuperActions, useSuperDelete,
 } from '../ui';
 
 const KINDS: [string, string][] = [['loan', 'Loan'], ['savings', 'Savings'], ['borrowing', 'Borrowed money'], ['owner_capital', 'Owner capital'], ['additional_capital', 'Additional capital'], ['investment', 'External investment'], ['grant', 'Grant / assistance'], ['other', 'Other source']];
@@ -45,10 +45,10 @@ export function FundingList() {
   );
 }
 
-function FundingForm({ onClose }: { onClose: () => void }) {
+function FundingForm({ onClose, init, editId, onDone }: { onClose: () => void; init?: any; editId?: number; onDone?: (r: any) => void }) {
   const { nav, reloadLookups } = useApp();
   const { run, busy } = useAction();
-  const [v, setV] = useState<any>({ kind: 'loan', received_date: today(), emi_frequency: 'monthly', rate_type: 'fixed', due_rule: 'last_day', return_required: false, interest_applicable: false });
+  const [v, setV] = useState<any>(init || { kind: 'loan', received_date: today(), emi_frequency: 'monthly', rate_type: 'fixed', due_rule: 'last_day', return_required: false, interest_applicable: false });
   const [preview, setPreview] = useState<any>(null);
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   const loan = v.kind === 'loan';
@@ -58,12 +58,13 @@ function FundingForm({ onClose }: { onClose: () => void }) {
     return () => clearTimeout(t);
   }, [loan, v.tenure_months, v.first_emi_date, v.sanctioned_amount, v.amount, v.interest_rate, v.emi_amount, v.emi_frequency, v.due_day, v.due_rule]);
   const save = async () => {
-    const r = await run(() => post('funding', v), 'Funding recorded and posted to the ledger');
-    if (r) { reloadLookups(); onClose(); nav(`/funding/${r.id}`); }
+    const r: any = await run(() => (editId ? post(`funding/${editId}/edit`, v) : post('funding', v)), editId ? 'Saved — books corrected' : 'Funding recorded and posted to the ledger');
+    if (r) { reloadLookups(); if (onDone) onDone(r); else { onClose(); nav(`/funding/${r.id}`); } }
   };
   const partyLabel = loan ? 'Loan provider / bank / person' : v.kind === 'borrowing' ? 'Lender name' : v.kind === 'investment' ? 'Investor' : 'Provided by';
   return (
-    <Drawer title="Record funding" onClose={onClose} wide foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={save}>Save & post</button></>}>
+    <Drawer title={editId ? `Edit ${init?.code || 'funding'}` : 'Record funding'} onClose={onClose} wide foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={save}>{editId ? 'Save changes' : 'Save & post'}</button></>}>
+      {editId && <div className="warn-box" style={{ marginBottom: 12 }}>Saving reverses the old entry and posts the corrected one with the same number. Repayments already made are re-applied to the new terms automatically.</div>}
       <div className="form">
         <Field label="Funding type" req full><div className="row">{KINDS.map(([k, l]) => <button key={k} type="button" className={`btn sm ${v.kind === k ? 'primary' : ''}`} onClick={() => setV({ ...v, kind: k })}>{l}</button>)}</div></Field>
         <Field label={partyLabel} req={['loan', 'borrowing'].includes(v.kind)}>
@@ -126,16 +127,30 @@ function FundingForm({ onClose }: { onClose: () => void }) {
   );
 }
 
+function fundingInit(f: any) {
+  const d = f.details || {};
+  return {
+    code: f.code, kind: f.kind, party_id: f.party_id, title: f.title, taken_by: f.taken_by, amount: f.kind === 'loan' ? d.disbursed_amount ?? f.amount : f.amount, received_date: f.received_date,
+    receiving_account_id: f.receiving_account_id, purpose: f.purpose, return_required: f.return_required, expected_return_date: f.expected_return_date, interest_applicable: f.interest_applicable,
+    interest_rate: f.interest_rate, interest_method: f.interest_method, documents: f.documents, notes: f.notes, loan_type: d.loan_type, sanctioned_amount: d.sanctioned_amount,
+    tenure_months: d.tenure_months, rate_type: d.rate_type || 'fixed', emi_amount: d.emi_amount, emi_frequency: d.emi_frequency || 'monthly', first_emi_date: d.first_emi_date,
+    other_charges: d.other_charges, due_day: d.due_day, due_rule: d.due_rule || 'last_day', deduction_reason: d.deduction_reason, deduction_note: d.deduction_note, partial_allowed: d.partial_allowed,
+  };
+}
+
 export function FundingDetail({ id }: { id: number }) {
-  const { can, nav } = useApp();
+  const { can, nav, me } = useApp();
   const { data: f, reload, error } = useApi<any>(`funding/${id}`, [id]);
   const [pay, setPay] = useState<any>(null);
+  const [edit, setEdit] = useState(false);
+  const del = useSuperDelete();
   const { run, busy } = useAction();
   const ask = useAsk();
   if (error) return <ErrorBox error={error} />;
   if (!f) return <Loading />;
   const loan = f.kind === 'loan';
   const repayable = f.liability_account_id && f.status === 'active';
+  const isSuper = !!me?.user?.is_super_admin;
   return (
     <div>
       <PageHead title={`${f.code} · ${title(f.kind)}`} crumbs={[['Funding', '/funding'], [f.code]]} sub={`${f.party_name || ''} · received ${fdate(f.received_date)} into ${f.account_name}`}>
@@ -148,6 +163,7 @@ export function FundingDetail({ id }: { id: number }) {
         {f.status === 'active' && can('funding', 'cancel') && !f.repayments.some((r: any) => r.status === 'completed') && (
           <button className="btn danger" onClick={async () => { const reason = await ask({ title: 'Cancel funding record', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`funding/${id}/cancel`, { reason }), 'Cancelled and reversed'))) reload(); }}>Cancel</button>
         )}
+        <SuperActions onEdit={() => setEdit(true)} onDelete={async () => { if (await del(`funding/${id}`, f.code, 'The money received and every repayment are reversed in the books, and this record disappears.')) nav('/funding'); }} />
       </PageHead>
       <div className="grid g4">
         <Stat label={loan ? 'Sanctioned' : 'Amount'} value={inr0(loan ? f.details.sanctioned_amount : f.amount)} sub={loan ? `Disbursed ${inr0(f.details.disbursed_amount)}` : undefined} />
@@ -180,22 +196,28 @@ export function FundingDetail({ id }: { id: number }) {
           { k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'kind', label: 'Type', render: (r) => title(r.kind) },
           { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'principal', label: 'Principal', money: true, sum: true }, { k: 'interest', label: 'Interest', money: true, sum: true },
           { k: 'account_name', label: 'Paid from' }, { k: 'txn_no', label: 'Txn', render: (r) => <span className="mono">{r.txn_no}</span> }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
-          { k: 'x', label: '', render: (r) => r.status === 'completed' && can('funding', 'cancel') ? <button className="btn sm ghost" disabled={busy} onClick={async () => { const reason = await ask({ title: 'Reverse repayment', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`funding/repayments/${r.id}/reverse`, { reason }), 'Reversed'))) reload(); }}>Reverse</button> : null },
+          { k: 'x', label: '', render: (r) => <div className="row">
+            {r.status === 'completed' && can('funding', 'cancel') && !isSuper && <button className="btn sm ghost" disabled={busy} onClick={async () => { const reason = await ask({ title: 'Reverse repayment', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`funding/repayments/${r.id}/reverse`, { reason }), 'Reversed'))) reload(); }}>Reverse</button>}
+            {r.status === 'completed' && <SuperActions small onEdit={() => setPay({ editId: r.id, kind: r.kind, pay_date: r.pay_date, amount: r2(Number(r.principal) + Number(r.interest)), interest: r.interest, charges: r.charges, paid_from_account_id: r.paid_from_account_id || undefined, paid_personally_by: r.paid_personally_by || undefined, mode: r.mode, reference: r.reference, notes: r.notes })}
+              onDelete={async () => { if (await del(`funding/repayments/${r.id}`, r.code, 'This repayment is reversed and the EMI shows as unpaid again.')) reload(); }} />}
+          </div> },
         ]} empty={<div className="empty">No repayments yet</div>} />
       </div>
       {pay && <RepayDrawer f={f} init={pay} onClose={() => setPay(null)} onDone={() => { setPay(null); reload(); }} />}
+      {edit && <FundingForm init={fundingInit(f)} editId={f.id} onClose={() => setEdit(false)} onDone={(r: any) => { setEdit(false); if (r.id !== f.id) nav(`/funding/${r.id}`); else reload(); }} />}
     </div>
   );
 }
 
 function RepayDrawer({ f, init, onClose, onDone }: any) {
   const { run, busy } = useAction();
-  const [v, setV] = useState<any>({ pay_date: today(), ...init });
+  const { editId, ...rest } = init || {};
+  const [v, setV] = useState<any>({ pay_date: today(), ...rest });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   const fore = v.kind === 'foreclosure';
   return (
     <Drawer title={fore ? 'Foreclose loan' : v.kind === 'advance' ? 'Advance EMI payment' : f.kind === 'loan' ? 'Pay EMI' : 'Record repayment'} onClose={onClose}
-      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => post(`funding/${f.id}/repay`, v), 'Payment recorded')) && onDone()}>Save</button></>}>
+      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => (editId ? post(`funding/repayments/${editId}/edit`, v) : post(`funding/${f.id}/repay`, v)), editId ? 'Repayment corrected' : 'Payment recorded')) && onDone()}>Save</button></>}>
       <div className="form">
         {!fore && <Field label="Amount" req hint={f.kind === 'loan' ? 'Applied to interest first, then principal, oldest installment first. Partial payments are allowed.' : undefined}><input type="number" value={v.amount || ''} onChange={s('amount')} /></Field>}
         {fore && <Field label="Outstanding principal"><input readOnly value={inr(f.outstanding_principal)} /></Field>}
@@ -217,6 +239,7 @@ function RepayDrawer({ f, init, onClose, onDone }: any) {
 // ───────────────────────── Trading ─────────────────────────
 export function Trading() {
   const { can, reloadLookups } = useApp();
+  const del = useSuperDelete();
   const [acc, setAcc] = useState('');
   const [month, setMonth] = useState(today().slice(0, 7));
   const { data, reload } = useApi<any>(`trading${qs({ account_id: acc, month })}`, [acc, month]);
@@ -282,11 +305,14 @@ export function Trading() {
           { k: 'realized_pl', label: 'Realized P/L', money: true, sum: true }, { k: 'charges', label: 'Charges', money: true, sum: true },
           { k: 'net', label: 'Net', money: true, render: (r) => <b className={r.realized_pl - r.charges >= 0 ? 'pos' : 'neg'}>{inr(r.realized_pl - r.charges)}</b> },
           { k: 'unrealized_pl', label: 'Unrealized (memo)', money: true }, { k: 'notes', label: 'Notes' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
-          { k: 'x', label: '', render: (r) => r.status === 'posted' && can('trading', 'cancel') ? <button className="btn sm ghost" disabled={busy} onClick={async () => { const reason = await ask({ title: 'Reverse trading entry', label: 'Reason', required: true }); if (reason && (await run(() => post(`trading/entries/${r.id}/reverse`, { reason }), 'Reversed'))) reload(); }}>Reverse</button> : null },
+          { k: 'x', label: '', render: (r) => <div className="row">
+            {r.status === 'posted' && <SuperActions small onEdit={() => setEntry({ id: r.id, account_id: r.account_id, entry_date: r.entry_date, realized_pl: r.realized_pl, charges: r.charges, unrealized_pl: r.unrealized_pl, notes: r.notes })} onDelete={async () => { if (await del(`trading/entries/${r.id}`, `result of ${fdate(r.entry_date)}`)) reload(); }} />}
+            {r.status === 'posted' && can('trading', 'cancel') && <button className="btn sm ghost" disabled={busy} onClick={async () => { const reason = await ask({ title: 'Reverse trading entry', label: 'Reason', required: true }); if (reason && (await run(() => post(`trading/entries/${r.id}/reverse`, { reason }), 'Reversed'))) reload(); }}>Reverse</button>}
+          </div> },
         ]} />
       </div>
       {entry && (
-        <Drawer title="Record trading result" onClose={() => setEntry(null)} foot={<><button className="btn" onClick={() => setEntry(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => post('trading/entries', entry), 'Result recorded')) { setEntry(null); reload(); } }}>Save</button></>}>
+        <Drawer title={entry.id ? 'Edit trading result' : 'Record trading result'} onClose={() => setEntry(null)} foot={<><button className="btn" onClick={() => setEntry(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => (entry.id ? post(`trading/entries/${entry.id}/edit`, entry) : post('trading/entries', entry)), entry.id ? 'Result corrected' : 'Result recorded')) { setEntry(null); reload(); } }}>Save</button></>}>
           <div className="form">
             <Field label="Trading account" req><AccountPicker value={entry.account_id} onChange={(x) => setEntry({ ...entry, account_id: x })} subtypes={['trading']} /></Field>
             <Field label="Date" req><input type="date" value={entry.entry_date} onChange={(e) => setEntry({ ...entry, entry_date: e.target.value })} /></Field>
@@ -308,7 +334,15 @@ function AccountForm({ init, onClose, onDone }: any) {
   const [v, setV] = useState<any>({ subtype: 'bank', opening_date: today(), ...init });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   return (
-    <Drawer title="New money account" onClose={onClose} foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => post('accounts', v), 'Account created')) && onDone()}>Create</button></>}>
+    <Drawer title={v.id ? `Edit ${v.name}` : 'New money account'} onClose={onClose} foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => (await run(() => (v.id ? patch(`accounts/${v.id}`, { name: v.name, description: v.description, active: v.active, meta: { platform: v.platform || v.meta?.platform || null, bank: v.bank || v.meta?.bank || null } }) : post('accounts', v)), v.id ? 'Saved' : 'Account created')) && onDone()}>{v.id ? 'Save' : 'Create'}</button></>}>
+      {v.id ? (
+        <div className="form">
+          <Field label="Account name" req><input value={v.name || ''} onChange={s('name')} /></Field>
+          <Field label="Description"><input value={v.description || ''} onChange={s('description')} /></Field>
+          <Field label="Active?"><YesNo value={v.active !== false} onChange={(x) => setV({ ...v, active: x })} /></Field>
+          <div className="info-box small full">To change the opening balance, delete the opening entry from the account statement or post an adjustment transfer.</div>
+        </div>
+      ) : (
       <div className="form">
         <Field label="Account type" req><Select value={v.subtype} onChange={s('subtype')} allowEmpty={false} options={[['bank', 'Business bank account'], ['cash', 'Cash'], ['savings_wallet', 'Savings wallet'], ['trading', 'Trading account'], ['gateway', 'Payment gateway / UPI'], ['other_money', 'Other authorized account']]} /></Field>
         <Field label="Account name" req><input value={v.name || ''} onChange={s('name')} placeholder="e.g. HDFC Current A/c" /></Field>
@@ -318,19 +352,20 @@ function AccountForm({ init, onClose, onDone }: any) {
         <Field label="Opening balance" hint="Money already in this account before using the ERP"><input type="number" value={v.opening_balance || ''} onChange={s('opening_balance')} /></Field>
         <Field label="As of date"><input type="date" value={v.opening_date} onChange={s('opening_date')} /></Field>
       </div>
+      )}
     </Drawer>
   );
 }
 
-export function TransferForm({ init = {}, onClose, onDone }: any) {
+export function TransferForm({ init = {}, onClose, onDone, editId }: any) {
   const { can } = useApp();
   const { run, busy } = useAction();
   const [v, setV] = useState<any>({ transfer_date: today(), ...init });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
-  const save = async (extra: any) => (await run(() => post('transfers', { ...v, ...extra }), extra.save_as_draft ? 'Draft saved' : 'Transfer submitted')) && onDone();
+  const save = async (extra: any) => (await run(() => (editId ? post(`transfers/${editId}/edit`, v) : post('transfers', { ...v, ...extra })), editId ? 'Transfer corrected' : extra.save_as_draft ? 'Draft saved' : 'Transfer submitted')) && onDone();
   return (
-    <Drawer title="Internal fund transfer" onClose={onClose}
-      foot={<>
+    <Drawer title={editId ? `Edit ${init.code}` : 'Internal fund transfer'} onClose={onClose}
+      foot={editId ? <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={() => save({})}>Save changes</button></> : <>
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn" disabled={busy} onClick={() => save({ save_as_draft: true })}>Save draft</button>
         {can('transfers', 'approve') && <button className="btn" disabled={busy} onClick={() => save({ approve_now: true })}>Submit & approve</button>}
@@ -360,6 +395,9 @@ export function Accounts({ tab: initial }: { tab: string }) {
   const [newAcc, setNewAcc] = useState(false);
   const [tr, setTr] = useState(query.get('transfer') === '1');
   const [stmt, setStmt] = useState<any>(null);
+  const [editAcc, setEditAcc] = useState<any>(null);
+  const [editTr, setEditTr] = useState<any>(null);
+  const del = useSuperDelete();
   const { run } = useAction();
   const ask = useAsk();
   const total = (accs || []).filter((a) => a.active).reduce((s, a) => s + Number(a.balance), 0);
@@ -383,6 +421,10 @@ export function Accounts({ tab: initial }: { tab: string }) {
             { k: 'subtype', label: 'Type', render: (r) => title(r.subtype) },
             { k: 'balance', label: 'Balance', money: true, sum: true, render: (r) => <b className={r.balance < 0 ? 'neg' : ''}>{inr(r.balance)}</b> },
             { k: 'active', label: 'Status', render: (r) => <Badge s={r.active ? 'active' : 'inactive'} /> },
+            { k: 'x', label: '', render: (r) => <div className="row" style={{ gap: 4 }}>
+              {can('accounts', 'edit') && !r.party_id && <button className="btn sm" onClick={(e) => { e.stopPropagation(); setEditAcc({ ...r, platform: r.meta?.platform, bank: r.meta?.bank }); }}>✎ Edit</button>}
+              {!r.party_id && <SuperActions small onDelete={async () => { if (await del(`accounts/${r.id}`, r.name, 'Only an account with zero balance can be deleted. Accounts with history are hidden (kept for the books).')) { reload(); reloadLookups(); } }} />}
+            </div> },
           ]} />
         </div>
       )}
@@ -400,6 +442,7 @@ export function Accounts({ tab: initial }: { tab: string }) {
                 {r.status === 'draft' && can('transfers', 'submit') && <button className="btn sm" onClick={async () => (await run(() => post(`transfers/${r.id}/submit`), 'Submitted')) && reloadT()}>Submit</button>}
                 {['draft', 'pending_approval'].includes(r.status) && can('transfers', 'cancel') && <button className="btn sm ghost" onClick={() => act(r, 'cancel')}>Cancel</button>}
                 {r.status === 'completed' && can('transfers', 'cancel') && <button className="btn sm ghost" onClick={() => act(r, 'reverse')}>Reverse</button>}
+                <SuperActions small onEdit={() => setEditTr(r)} onDelete={async () => { if (await del(`transfers/${r.id}`, r.code)) { reloadT(); reload(); } }} />
               </div>
             ) },
           ]} />
@@ -408,6 +451,8 @@ export function Accounts({ tab: initial }: { tab: string }) {
       {newAcc && <AccountForm onClose={() => setNewAcc(false)} onDone={() => { setNewAcc(false); reload(); reloadLookups(); }} />}
       {tr && <TransferForm onClose={() => { setTr(false); nav('/transfers'); }} onDone={() => { setTr(false); reload(); reloadT(); setTab('transfers'); }} />}
       {stmt && <Statement account={stmt} onClose={() => setStmt(null)} />}
+      {editAcc && <AccountForm init={editAcc} onClose={() => setEditAcc(null)} onDone={() => { setEditAcc(null); reload(); reloadLookups(); }} />}
+      {editTr && <TransferForm editId={editTr.id} init={{ code: editTr.code, from_account_id: editTr.from_account_id, to_account_id: editTr.to_account_id, amount: editTr.amount, charges: editTr.charges, transfer_date: editTr.transfer_date, mode: editTr.mode, purpose: editTr.purpose, reference: editTr.reference, proof_file_id: editTr.proof_file_id }} onClose={() => setEditTr(null)} onDone={() => { setEditTr(null); reloadT(); reload(); }} />}
     </div>
   );
 }
@@ -493,17 +538,17 @@ function QuickParty({ category, onClose, onDone }: any) {
 }
 
 // ───────────────────────── Payments ─────────────────────────
-export function PaymentForm({ init = {}, onClose, onDone }: any) {
+export function PaymentForm({ init = {}, onClose, onDone, editId }: any) {
   const { lookups, can } = useApp();
   const { run, busy } = useAction();
   const [v, setV] = useState<any>({ direction: 'out', pay_date: today(), source: 'account', entry: 'record', against_type: init.against_type || 'advance', ...init });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   const { data: pos } = useApi<any[]>(v.against_type === 'purchase_order' && !init.against_id ? 'purchase-orders' : null, [v.against_type]);
   const { data: exps } = useApi<any[]>(v.against_type === 'expense' && !init.against_id ? 'expenses?status=approved' : null, [v.against_type]);
-  const save = async (extra: any = {}) => (await run(() => post('payments', { ...v, ...extra }), 'Payment saved')) && onDone();
+  const save = async (extra: any = {}) => (await run(() => (editId ? post(`payments/${editId}/edit`, v) : post('payments', { ...v, ...extra })), editId ? 'Payment corrected' : 'Payment saved')) && onDone();
   return (
-    <Drawer title={v.direction === 'out' ? 'Record / request payment' : 'Record receipt'} onClose={onClose} wide
-      foot={<>
+    <Drawer title={editId ? `Edit ${init.code}` : v.direction === 'out' ? 'Record / request payment' : 'Record receipt'} onClose={onClose} wide
+      foot={editId ? <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={() => save()}>Save changes</button></> : <>
         <button className="btn" onClick={onClose}>Cancel</button>
         {can('payments', 'approve') && <button className="btn" disabled={busy} onClick={() => save({ approve_now: true })}>Save & approve</button>}
         <button className="btn primary" disabled={busy} onClick={() => save()}>Save</button>
@@ -557,6 +602,8 @@ export function PaymentForm({ init = {}, onClose, onDone }: any) {
 export function PaymentDetail({ id, onClose }: { id: number; onClose: () => void }) {
   const { can } = useApp();
   const { data: p, reload } = useApi<any>(`payments/${id}`, [id]);
+  const [edit, setEdit] = useState(false);
+  const del = useSuperDelete();
   const { run, busy } = useAction();
   const ask = useAsk();
   const act = async (a: string) => {
@@ -574,7 +621,12 @@ export function PaymentDetail({ id, onClose }: { id: number; onClose: () => void
         {['approved', 'submitted', 'pending_approval'].includes(p.status) && can('payments', 'edit') && <button className="btn" onClick={() => act('fail')}>Mark failed</button>}
         {['draft', 'pending_approval', 'approved', 'failed'].includes(p.status) && can('payments', 'cancel') && <button className="btn danger" onClick={() => act('cancel')}>Cancel</button>}
         {p.status === 'completed' && can('payments', 'cancel') && <button className="btn danger" onClick={() => act('reverse')}>Reverse</button>}
+        <div className="spacer" />
+        {!['reversed', 'cancelled'].includes(p.status) && <SuperActions onEdit={() => setEdit(true)} onDelete={async () => { if (await del(`payments/${id}`, p.code)) onClose(); }} />}
       </>}>
+      {edit && p && <PaymentForm editId={p.id} init={{ code: p.code, direction: p.direction, amount: p.amount, pay_date: p.pay_date, party_id: p.party_id, against_type: p.against_type || 'advance', against_id: p.against_id || undefined,
+        against_label: p.against_id ? `${title(p.against_type)} #${p.against_id}` : undefined, account_id: p.account_id, source: p.paid_personally_by ? 'personal' : 'account', paid_personally_by: p.paid_personally_by,
+        mode: p.mode, reference: p.reference, purpose: p.purpose, notes: p.notes?.replace('[entry:record]', '').trim() }} onClose={() => setEdit(false)} onDone={() => { setEdit(false); onClose(); }} />}
       {!p ? <Loading /> : (
         <div className="stack">
           <div className="row"><Badge s={p.status} /><Badge s={p.direction}>{p.direction === 'out' ? 'Money out' : 'Money in'}</Badge>{p.txn_no && <span className="chip mono">{p.txn_no}</span>}</div>
