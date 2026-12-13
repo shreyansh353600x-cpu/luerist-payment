@@ -1,0 +1,351 @@
+'use client';
+import React, { useEffect, useState } from 'react';
+import { useApi, useApp, useAction, useAsk, post, patch, PageHead, Table, Badge, Drawer, KV, inr, fdate, fdt, title, Field, Select, Loading, Tabs, Modal, YesNo, AccountPicker, ErrorBox } from '../ui';
+
+function Secret({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (<><p>{label}</p><div className="secret">{value}</div>{note && <p className="small muted">{note}</p>}<button className="btn sm mt" onClick={() => navigator.clipboard?.writeText(value)}>Copy</button></>);
+}
+
+export function Users() {
+  const { can, query, lookups, me } = useApp();
+  const { data, reload } = useApi<any[]>('users');
+  const [edit, setEdit] = useState<any>(null);
+  const [secret, setSecret] = useState<any>(null);
+  const [hist, setHist] = useState<any>(null);
+  const { data: history } = useApi<any[]>(hist ? `auth/login-history?all=${hist === 'all' ? 1 : ''}&user_id=${hist === 'all' ? '' : hist}` : null, [hist]);
+  const { run, busy } = useAction();
+  const ask = useAsk();
+  useEffect(() => { const o = query.get('open'); if (o && data) setEdit(data.find((u) => String(u.id) === o) || null); }, [query, data]);
+  const roles: any[] = (lookups?.roles || []).filter((r: any) => r.portal === 'staff');
+  const save = async () => {
+    const body = { ...edit };
+    const r: any = await run(() => (edit.id ? patch(`users/${edit.id}`, body) : post('users', body)), edit.id ? 'User updated' : 'User created');
+    if (r) { if (r.temporary_password) setSecret({ title: `Login for @${r.username}`, label: `Username: ${r.username}`, value: r.temporary_password, note: 'Temporary password — shown once. They must change it at first sign-in.' }); setEdit(null); reload(); }
+  };
+  const userAct = async (u: any, a: string) => {
+    if (a === 'reset') {
+      if (!(await ask({ title: `Reset password for ${u.full_name}?`, body: <p>Their sessions will be signed out and a one-time temporary password will be shown to you.</p>, confirm: 'Reset' }))) return;
+      const r: any = await run(() => post(`users/${u.id}/reset-password`));
+      if (r) setSecret({ title: 'Temporary password', label: `For @${u.username}`, value: r.temporary_password, note: 'Share it privately. Their old password no longer works. You can never see the existing password.' });
+    } else if (a === 'link') {
+      const r: any = await run(() => post(`users/${u.id}/reset-link`));
+      if (r) setSecret({ title: 'Password reset link', label: `Valid for ${r.expires_in_hours} hours, single use`, value: `${window.location.origin}/reset?token=${r.token}` });
+    } else if (a === 'unlock') { if (await run(() => patch(`users/${u.id}`, { unlock: true }), 'Unlocked')) reload(); }
+    else if (a === '2fa') { if ((await ask({ title: 'Turn off 2FA for this user?', confirm: 'Turn off', danger: true })) && (await run(() => post(`users/${u.id}/disable-2fa`), '2FA reset'))) reload(); }
+    reload();
+  };
+  return (
+    <div>
+      <PageHead title="Users" sub="No public sign-up — every login is created here. Passwords are hashed and never visible, even to the Super Admin.">
+        <button className="btn" onClick={() => setHist('all')}>Login activity</button>
+        {can('users', 'create') && <button className="btn primary" onClick={() => setEdit({ roles: ['employee'], status: 'active' })}>+ User</button>}
+      </PageHead>
+      <div className="card">
+        <Table rows={data} onRow={(u) => setEdit({ ...u })} cols={[
+          { k: 'full_name', label: 'User', render: (u) => <div><b>{u.full_name}</b> {u.is_super_admin && <Badge s="active">Super Admin</Badge>}<div className="small muted">@{u.username}{u.email ? ' · ' + u.email : ''}{u.employee_code ? ' · ' + u.employee_code : ''}</div></div> },
+          { k: 'roles', label: 'Roles', render: (u) => u.roles.map((r: string) => <span key={r} className="chip">{title(r)}</span>) },
+          { k: 'party_name', label: 'Linked profile' },
+          { k: 'last_login_at', label: 'Last login', render: (u) => <div>{fdt(u.last_login_at)}<div className="small muted">{u.last_login_ip}</div></div> },
+          { k: 'totp_enabled', label: '2FA', render: (u) => (u.totp_enabled ? <Badge s="active">On</Badge> : <span className="small muted">Off</span>) },
+          { k: 'status', label: 'Status', render: (u) => <div><Badge s={u.status} />{u.locked_until && new Date(u.locked_until) > new Date() && <div><Badge s="failed">Locked</Badge></div>}{u.reset_requested && <div><Badge s="pending">Reset requested</Badge></div>}{u.must_change_password && <div className="small muted">temp password</div>}</div> },
+          { k: 'x', label: '', render: (u) => can('users', 'edit') && (!u.is_super_admin || me.user.is_super_admin) ? (
+            <div className="row" style={{ gap: 4 }} onClick={(e) => e.stopPropagation()}>
+              <button className="btn sm" disabled={busy} onClick={() => userAct(u, 'reset')}>Reset password</button>
+              <button className="btn sm ghost" onClick={() => userAct(u, 'link')}>Reset link</button>
+              {u.locked_until && new Date(u.locked_until) > new Date() && <button className="btn sm ghost" onClick={() => userAct(u, 'unlock')}>Unlock</button>}
+              {u.totp_enabled && can('users', 'manage') && u.id !== me.user.id && <button className="btn sm ghost" onClick={() => userAct(u, '2fa')}>Reset 2FA</button>}
+              <button className="btn sm ghost" onClick={() => setHist(u.id)}>History</button>
+            </div>) : null },
+        ]} />
+      </div>
+      {edit && (
+        <Drawer title={edit.id ? edit.full_name : 'New user'} onClose={() => setEdit(null)} foot={<><button className="btn" onClick={() => setEdit(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={save}>{edit.id ? 'Save' : 'Create user'}</button></>}>
+          <div className="form">
+            <Field label="Full name" req><input value={edit.full_name || ''} onChange={(e) => setEdit({ ...edit, full_name: e.target.value })} /></Field>
+            <Field label="Username" req><input value={edit.username || ''} disabled={!!edit.id} onChange={(e) => setEdit({ ...edit, username: e.target.value.toLowerCase() })} /></Field>
+            <Field label="Email"><input value={edit.email || ''} onChange={(e) => setEdit({ ...edit, email: e.target.value })} /></Field>
+            <Field label="Employee ID"><input value={edit.employee_code || ''} onChange={(e) => setEdit({ ...edit, employee_code: e.target.value })} /></Field>
+            <Field label="Phone"><input value={edit.phone || ''} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
+            <Field label="Department"><input value={edit.department || ''} onChange={(e) => setEdit({ ...edit, department: e.target.value })} /></Field>
+            <Field label="Designation"><input value={edit.designation || ''} onChange={(e) => setEdit({ ...edit, designation: e.target.value })} /></Field>
+            {edit.id && <Field label="Account status"><Select value={edit.status} onChange={(x) => setEdit({ ...edit, status: x })} allowEmpty={false} options={[['active', 'Active'], ['inactive', 'Inactive'], ['suspended', 'Suspended']]} /></Field>}
+            {(!edit.id || can('roles', 'manage')) && !edit.party_id && (
+              <Field label="Roles" full hint="A user can hold several roles; their permissions combine">
+                <div className="row">{roles.map((r: any) => (
+                  <label key={r.key} className="check chip" style={{ padding: '4px 10px', background: edit.roles?.includes(r.key) ? 'var(--rose-100)' : undefined }}>
+                    <input type="checkbox" checked={!!edit.roles?.includes(r.key)} disabled={r.key === 'super_admin' && !me.user.is_super_admin} onChange={(e) => setEdit({ ...edit, roles: e.target.checked ? [...(edit.roles || []), r.key] : edit.roles.filter((x: string) => x !== r.key) })} />{r.name}
+                  </label>
+                ))}</div>
+              </Field>
+            )}
+            {edit.party_id && <div className="info-box full">Portal user linked to {edit.party_name}. Portal access is limited to their own records.</div>}
+          </div>
+        </Drawer>
+      )}
+      {secret && <Modal title={secret.title} onClose={() => setSecret(null)} foot={<button className="btn primary" onClick={() => setSecret(null)}>Done</button>}><Secret label={secret.label} value={secret.value} note={secret.note} /></Modal>}
+      {hist && (
+        <Drawer title="Login activity" onClose={() => setHist(null)} wide>
+          {!history ? <Loading /> : <div className="card"><Table rows={history} cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'full_name', label: 'User', render: (r) => r.full_name || r.identifier }, { k: 'success', label: 'Result', render: (r) => <Badge s={r.success ? 'completed' : 'failed'}>{r.success ? 'Success' : 'Failed'}</Badge> }, { k: 'reason', label: 'Detail' }, { k: 'ip', label: 'IP' }, { k: 'suspicious', label: '', render: (r) => r.suspicious ? <Badge s="high">New location</Badge> : null }, { k: 'user_agent', label: 'Device', render: (r) => <span className="small muted">{(r.user_agent || '').slice(0, 60)}</span> }]} /></div>}
+        </Drawer>
+      )}
+    </div>
+  );
+}
+
+export function Roles() {
+  const { can } = useApp();
+  const { data, reload } = useApi<any>('roles');
+  const [sel, setSel] = useState<any>(null);
+  const [perms, setPerms] = useState<Record<string, string[]>>({});
+  const [nr, setNr] = useState<any>(null);
+  const { run, busy } = useAction();
+  useEffect(() => { if (sel) setPerms(JSON.parse(JSON.stringify(sel.permissions || {}))); }, [sel]);
+  if (!data) return <Loading />;
+  const toggle = (m: string, a: string) => setPerms((p) => { const cur = new Set(p[m] || []); cur.has(a) ? cur.delete(a) : cur.add(a); return { ...p, [m]: Array.from(cur) }; });
+  const groups = Array.from(new Set(data.modules.map((m: any) => m.group))) as string[];
+  const editable = sel && sel.key !== 'super_admin' && sel.portal === 'staff' && can('roles', 'manage');
+  return (
+    <div>
+      <PageHead title="Roles & Permissions" sub="Permissions are enforced on the server for every request — hiding a menu is not the only protection">
+        {can('roles', 'manage') && <button className="btn primary" onClick={() => setNr({ name: '', description: '' })}>+ Custom role</button>}
+      </PageHead>
+      <div className="grid g3">
+        <div className="card">
+          {data.roles.map((r: any) => (
+            <div key={r.id} onClick={() => setSel(r)} style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-2)', cursor: 'pointer', background: sel?.id === r.id ? 'var(--rose-50)' : '' }}>
+              <div className="row between"><b>{r.name}</b><span className="small muted">{r.users} users</span></div>
+              <div className="small muted">{r.description}{r.portal !== 'staff' ? ' · portal role' : ''}</div>
+            </div>
+          ))}
+        </div>
+        <div className="card card-pad span2">
+          {!sel ? <div className="muted">Select a role to view or edit its permissions.</div> : sel.key === 'super_admin' ? (
+            <div><h3>{sel.name}</h3><p className="muted">Full control of every module and action. Super Admin actions are still recorded in the audit log, and posted financial history still can’t be silently altered.</p></div>
+          ) : sel.portal !== 'staff' ? (
+            <div><h3>{sel.name}</h3><p className="muted">Portal role — sees only their own profile, orders, payments{sel.key === 'wallet_holder' ? ', wallet and assigned payment requests' : ''}. Scoping is fixed for safety.</p></div>
+          ) : (
+            <>
+              <div className="row between"><h3 style={{ margin: 0 }}>{sel.name}</h3>{editable && <button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => patch(`roles/${sel.id}`, { permissions: perms }), 'Permissions saved')) reload(); }}>Save permissions</button>}</div>
+              <div className="table-wrap mt">
+                <table className="t">
+                  <thead><tr><th>Module</th>{data.actions.map((a: string) => <th key={a} style={{ textAlign: 'center' }}>{a}</th>)}</tr></thead>
+                  <tbody>
+                    {groups.map((g) => (
+                      <React.Fragment key={g}>
+                        <tr><td colSpan={10} style={{ background: '#fcfafa', fontSize: 11, letterSpacing: 1, textTransform: 'uppercase', color: 'var(--brand)', fontWeight: 700 }}>{g}</td></tr>
+                        {data.modules.filter((m: any) => m.group === g).map((m: any) => (
+                          <tr key={m.key}><td>{m.label}</td>{data.actions.map((a: string) => <td key={a} style={{ textAlign: 'center' }}><input type="checkbox" disabled={!editable} checked={!!perms[m.key]?.includes(a)} onChange={() => toggle(m.key, a)} /></td>)}</tr>
+                        ))}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+      {nr && (
+        <Modal title="New role" onClose={() => setNr(null)} foot={<><button className="btn" onClick={() => setNr(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { const r: any = await run(() => post('roles', nr), 'Role created'); if (r) { setNr(null); reload(); } }}>Create</button></>}>
+          <div className="form" style={{ gridTemplateColumns: '1fr' }}>
+            <Field label="Role name"><input value={nr.name} onChange={(e) => setNr({ ...nr, name: e.target.value })} /></Field>
+            <Field label="Description"><input value={nr.description} onChange={(e) => setNr({ ...nr, description: e.target.value })} /></Field>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+export function Settings() {
+  const { can, reloadLookups, lookups } = useApp();
+  const { data, reload } = useApi<any>('settings');
+  const [tab, setTab] = useState('business');
+  const [v, setV] = useState<any>(null);
+  const [key, setKey] = useState<any>(null);
+  const [acct, setAcct] = useState('');
+  const { run, busy } = useAction();
+  useEffect(() => { if (data) setV(JSON.parse(JSON.stringify(data))); }, [data]);
+  if (!v) return <Loading />;
+  const edit = can('settings', 'manage');
+  const save = async (keys: string[]) => {
+    const body: any = {};
+    for (const k of keys) body[k] = v[k];
+    if (await run(() => patch('settings', body), 'Settings saved')) { reload(); reloadLookups(); }
+  };
+  const b = v.business || {};
+  const sb = (k: string) => (e: any) => setV({ ...v, business: { ...b, [k]: e.target.value } });
+  const accountsOpts: [string, string][] = (lookups?.accounts || []).filter((a: any) => ['expense', 'asset'].includes(a.type) && !a.is_money).map((a: any) => [a.code, `${a.code} · ${a.name}`]);
+  return (
+    <div>
+      <PageHead title="Settings" />
+      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration']]} on={tab} set={setTab} />
+      {tab === 'business' && (
+        <div className="card card-pad">
+          <div className="form three">
+            <Field label="Brand name"><input value={b.name || ''} onChange={sb('name')} disabled={!edit} /></Field>
+            <Field label="Legal / trade name"><input value={b.legal_name || ''} onChange={sb('legal_name')} disabled={!edit} /></Field>
+            <Field label="GSTIN"><input value={b.gstin || ''} onChange={sb('gstin')} disabled={!edit} /></Field>
+            <Field label="Website"><input value={b.website || ''} onChange={sb('website')} disabled={!edit} /></Field>
+            <Field label="Instagram"><input value={b.instagram || ''} onChange={sb('instagram')} disabled={!edit} /></Field>
+            <Field label="Email"><input value={b.email || ''} onChange={sb('email')} disabled={!edit} /></Field>
+            <Field label="Phone"><input value={b.phone || ''} onChange={sb('phone')} disabled={!edit} /></Field>
+            <Field label="State (for GST place of supply)"><input value={b.state || ''} onChange={sb('state')} disabled={!edit} /></Field>
+            <Field label="State code"><input value={b.state_code || ''} onChange={sb('state_code')} disabled={!edit} /></Field>
+            <Field label="Registered address" full><input value={b.address || ''} onChange={sb('address')} disabled={!edit} /></Field>
+            <Field label="Invoice terms" full><textarea value={b.invoice_terms || ''} onChange={sb('invoice_terms') as any} disabled={!edit} /></Field>
+            <Field label="Bank details on invoices" full><textarea value={b.bank_details || ''} onChange={sb('bank_details') as any} disabled={!edit} /></Field>
+          </div>
+          {edit && <div className="row mt"><button className="btn primary" disabled={busy} onClick={() => save(['business'])}>Save</button><span className="small muted">Shown on invoices, POs and vouchers. Numbering runs per financial year (April–March).</span></div>}
+        </div>
+      )}
+      {tab === 'approvals' && (
+        <div className="card">
+          <table className="t"><thead><tr><th>Request type</th><th>Needs approval when amount ≥</th><th>Approver role</th><th>Active</th></tr></thead><tbody>
+            {v.approval_rules.map((r: any, i: number) => (
+              <tr key={r.type}>
+                <td><b>{r.label}</b><div className="small muted">{r.type}</div></td>
+                <td><input className="input" style={{ width: 140 }} type="number" value={r.threshold} disabled={!edit} onChange={(e) => setV({ ...v, approval_rules: v.approval_rules.map((x: any, j: number) => (j === i ? { ...x, threshold: e.target.value } : x)) })} /><div className="small muted">{Number(r.threshold) <= 0 ? 'Always' : `Below ₹${r.threshold} auto-approved`}</div></td>
+                <td><select className="input" value={r.approver_role} disabled={!edit} onChange={(e) => setV({ ...v, approval_rules: v.approval_rules.map((x: any, j: number) => (j === i ? { ...x, approver_role: e.target.value } : x)) })}>{(lookups?.roles || []).filter((x: any) => x.portal === 'staff').map((x: any) => <option key={x.key} value={x.key}>{x.name}</option>)}</select></td>
+                <td><input type="checkbox" checked={r.active} disabled={!edit} onChange={(e) => setV({ ...v, approval_rules: v.approval_rules.map((x: any, j: number) => (j === i ? { ...x, active: e.target.checked } : x)) })} /></td>
+              </tr>
+            ))}
+          </tbody></table>
+          {edit && <div style={{ padding: 14 }}><button className="btn primary" disabled={busy} onClick={() => save(['approval_rules'])}>Save rules</button> <span className="small muted">Nobody can approve their own request except the Super Admin. Records have no financial effect until approved.</span></div>}
+        </div>
+      )}
+      {tab === 'categories' && (
+        <div className="card card-pad">
+          <p className="muted" style={{ marginTop: 0 }}>Every expense category maps to an account in the books. New categories must be mapped before use.</p>
+          {v.expense_categories.map((c: any, i: number) => (
+            <div key={i} className="row" style={{ marginBottom: 6 }}>
+              <input className="input" style={{ flex: 1 }} value={c.name} disabled={!edit} onChange={(e) => setV({ ...v, expense_categories: v.expense_categories.map((x: any, j: number) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+              <select className="input" style={{ flex: 1 }} value={c.account} disabled={!edit} onChange={(e) => setV({ ...v, expense_categories: v.expense_categories.map((x: any, j: number) => (j === i ? { ...x, account: e.target.value } : x)) })}>{accountsOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              <select className="input" style={{ width: 160 }} value={c.cls} disabled={!edit} onChange={(e) => setV({ ...v, expense_categories: v.expense_categories.map((x: any, j: number) => (j === i ? { ...x, cls: e.target.value } : x)) })}><option value="operating">Operating</option><option value="asset">Asset</option></select>
+              {edit && <button className="btn sm ghost" onClick={() => setV({ ...v, expense_categories: v.expense_categories.filter((_: any, j: number) => j !== i) })}>✕</button>}
+            </div>
+          ))}
+          {edit && <div className="row mt"><button className="btn sm" onClick={() => setV({ ...v, expense_categories: [...v.expense_categories, { name: '', account: '6130', cls: 'operating' }] })}>+ Category</button><button className="btn primary" disabled={busy} onClick={() => save(['expense_categories'])}>Save categories</button></div>}
+        </div>
+      )}
+      {tab === 'alerts' && (
+        <div className="card card-pad">
+          <div className="form three">
+            <Field label="EMI alert — days before due"><input type="number" value={v.notifications.emi_days_before} disabled={!edit} onChange={(e) => setV({ ...v, notifications: { ...v.notifications, emi_days_before: e.target.value } })} /></Field>
+            <Field label="Payment due alert — days before"><input type="number" value={v.notifications.payment_due_days_before} disabled={!edit} onChange={(e) => setV({ ...v, notifications: { ...v.notifications, payment_due_days_before: e.target.value } })} /></Field>
+            <Field label="Near-expiry window (days)"><input type="number" value={v.notifications.near_expiry_days} disabled={!edit} onChange={(e) => setV({ ...v, notifications: { ...v.notifications, near_expiry_days: e.target.value } })} /></Field>
+            <Field label="Low-stock alerts"><YesNo value={v.notifications.low_stock !== false} onChange={(x) => edit && setV({ ...v, notifications: { ...v.notifications, low_stock: x } })} /></Field>
+          </div>
+          {edit && <button className="btn primary mt" disabled={busy} onClick={() => save(['notifications'])}>Save</button>}
+        </div>
+      )}
+      {tab === 'security' && (
+        <div className="card card-pad">
+          <div className="form three">
+            <Field label="Session length (hours)"><input type="number" value={v.security.session_hours} disabled={!edit} onChange={(e) => setV({ ...v, security: { ...v.security, session_hours: e.target.value } })} /></Field>
+            <Field label="Lock after failed attempts"><input type="number" value={v.security.max_failed_attempts} disabled={!edit} onChange={(e) => setV({ ...v, security: { ...v.security, max_failed_attempts: e.target.value } })} /></Field>
+            <Field label="Lock duration (minutes)"><input type="number" value={v.security.lock_minutes} disabled={!edit} onChange={(e) => setV({ ...v, security: { ...v.security, lock_minutes: e.target.value } })} /></Field>
+          </div>
+          {edit && <button className="btn primary mt" disabled={busy} onClick={() => save(['security'])}>Save</button>}
+          <div className="info-box mt small">Passwords use bcrypt hashing · 2FA secrets are encrypted (AES-256-GCM) · sessions are HTTP-only cookies · cross-site requests are blocked · every login, failure and new-location sign-in is logged.</div>
+        </div>
+      )}
+      {tab === 'integration' && (
+        <div className="stack">
+          <div className="card card-pad">
+            <div className="row between"><h3 style={{ margin: 0 }}>luerist.in → ERP order sync</h3><Badge s={v.integration?.last_status === 'Connected' ? 'active' : v.integration?.last_status === 'Sync Failed' ? 'failed' : 'inactive'}>{v.integration?.last_status || 'Disconnected'}</Badge></div>
+            <p className="small muted">Last successful sync: {fdt(v.integration?.last_sync_at)}</p>
+            <KV items={[['Endpoint', <code key="e">POST {typeof window !== 'undefined' ? window.location.origin : ''}/api/integrations/website/orders</code>], ['Auth header', <code key="h">x-api-key: &lt;your key&gt;</code>], ['Body', <code key="b" style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{'{ "order_id": "WEB-1001", "date": "2026-12-15", "customer": { "name", "phone", "email", "address", "state" }, "items": [{ "sku": "LG-MAUVE-5", "qty": 2, "price": 450, "discount": 0 }], "shipping": 0, "payment_status": "paid", "payment_method": "Razorpay", "payment_reference": "pay_xxx" }'}</code>], ['Duplicates', 'The same order_id is never imported twice']]} />
+            {edit && (
+              <div className="row mt">
+                <div style={{ width: 280 }}><AccountPicker value={acct} onChange={setAcct} subtypes={['gateway', 'bank']} /></div>
+                <button className="btn primary" disabled={busy} onClick={async () => { const r: any = await run(() => post('settings/integration-key', { payment_account_id: acct || undefined })); if (r) { setKey(r.api_key); reload(); } }}>Generate new API key</button>
+                <span className="small muted">Paid website orders are received into the chosen account. Generating a new key disables the old one.</span>
+              </div>
+            )}
+          </div>
+          <div className="card">
+            <div className="card-head"><h3>Sync log</h3></div>
+            <Table search={false} rows={v.integration_log} cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'event', label: 'Event' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status === 'ok' ? 'completed' : r.status === 'duplicate' ? 'pending' : 'failed'}>{r.status}</Badge> }, { k: 'message', label: 'Message' },
+              { k: 'x', label: '', render: (r) => r.status === 'failed' && edit ? <button className="btn sm" onClick={async () => (await run(() => post(`settings/integration-retry/${r.id}`), 'Retried')) && reload()}>Retry</button> : null }]} empty={<div className="empty">No sync activity yet</div>} />
+          </div>
+        </div>
+      )}
+      {key && <Modal title="Website API key" onClose={() => setKey(null)} foot={<button className="btn primary" onClick={() => setKey(null)}>Done</button>}><Secret label="Add this to the website’s server settings. It is shown only once." value={key} /></Modal>}
+    </div>
+  );
+}
+
+export function Audit() {
+  const [mod, setMod] = useState('');
+  const [action, setAction] = useState('');
+  const { data } = useApi<any[]>(`audit?module=${mod}&action=${action}`, [mod, action]);
+  const [open, setOpen] = useState<any>(null);
+  return (
+    <div>
+      <PageHead title="Audit Log" sub="Append-only record of every important action — including the Super Admin’s. It cannot be edited or deleted." />
+      <div className="card">
+        <Table rows={data} exportSet="audit" onRow={setOpen} tools={<><input placeholder="Module" value={mod} onChange={(e) => setMod(e.target.value)} /><input placeholder="Action" value={action} onChange={(e) => setAction(e.target.value)} /></>}
+          cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'user_name', label: 'User' }, { k: 'action', label: 'Action', render: (r) => <b>{title(r.action)}</b> }, { k: 'module', label: 'Module', render: (r) => title(r.module) }, { k: 'record_id', label: 'Record', render: (r) => <span className="mono">{r.record_id}</span> }, { k: 'reason', label: 'Reason' }, { k: 'ip', label: 'IP', render: (r) => <span className="small muted">{r.ip}</span> }]} />
+      </div>
+      {open && (
+        <Drawer title={title(open.action)} sub={`${open.user_name} · ${fdt(open.created_at)}`} onClose={() => setOpen(null)} wide>
+          <KV items={[['Module', title(open.module)], ['Record', `${open.record_type || ''} ${open.record_id || ''}`], ['Reason', open.reason], ['IP', open.ip], ['Device', open.user_agent]]} />
+          <div className="grid g2 mt">
+            <div className="card card-pad"><h3>Previous value</h3><pre className="mono" style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{open.old_value ? JSON.stringify(open.old_value, null, 2) : '—'}</pre></div>
+            <div className="card card-pad"><h3>New value</h3><pre className="mono" style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{open.new_value ? JSON.stringify(open.new_value, null, 2) : '—'}</pre></div>
+          </div>
+        </Drawer>
+      )}
+    </div>
+  );
+}
+
+export function Profile() {
+  const { me } = useApp();
+  const { run, busy } = useAction();
+  const [pw, setPw] = useState<any>({});
+  const [tfa, setTfa] = useState<any>(null);
+  const [code, setCode] = useState('');
+  const [enabled, setEnabled] = useState(me.user.totp_enabled);
+  const { data: hist } = useApi<any[]>('auth/login-history');
+  const ask = useAsk();
+  return (
+    <div>
+      <PageHead title="Profile & Security" sub={`${me.user.full_name} · @${me.user.username}`} />
+      <div className="grid g2">
+        <div className="card card-pad">
+          <h3>Change password</h3>
+          <div className="form" style={{ gridTemplateColumns: '1fr' }}>
+            <Field label="Current password"><input type="password" value={pw.current_password || ''} onChange={(e) => setPw({ ...pw, current_password: e.target.value })} autoComplete="current-password" /></Field>
+            <Field label="New password" hint="At least 8 characters with letters and numbers"><input type="password" value={pw.new_password || ''} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} autoComplete="new-password" /></Field>
+            <Field label="Confirm"><input type="password" value={pw.confirm || ''} onChange={(e) => setPw({ ...pw, confirm: e.target.value })} autoComplete="new-password" /></Field>
+            <button className="btn primary" disabled={busy || !pw.new_password || pw.new_password !== pw.confirm} onClick={async () => { if (await run(() => post('auth/change-password', pw), 'Password changed — other sessions signed out')) setPw({}); }}>Update password</button>
+          </div>
+        </div>
+        <div className="card card-pad">
+          <h3>Two-factor authentication</h3>
+          {enabled ? (
+            <><div className="ok-box">2FA is on. You’ll be asked for a code from your authenticator app at every sign-in.</div>
+              <button className="btn danger mt" onClick={async () => { const password = await ask({ title: 'Turn off 2FA', label: 'Enter your password to confirm', required: true, danger: true }); if (password && (await run(() => post('auth/2fa/disable', { password }), '2FA turned off'))) setEnabled(false); }}>Turn off 2FA</button></>
+          ) : tfa ? (
+            <div className="stack">
+              <p className="small">Scan with Google Authenticator, Microsoft Authenticator or Authy, then enter the 6-digit code.</p>
+              <img src={tfa.qr} alt="2FA QR code" style={{ width: 200, height: 200, borderRadius: 12, border: '1px solid var(--line)' }} />
+              <div className="small muted mono">Key: {tfa.secret}</div>
+              <Field label="Code"><input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} maxLength={6} /></Field>
+              <button className="btn primary" disabled={busy || code.length !== 6} onClick={async () => { if (await run(() => post('auth/2fa/enable', { code }), '2FA enabled')) { setEnabled(true); setTfa(null); } }}>Verify & turn on</button>
+            </div>
+          ) : (
+            <><p className="muted">Protect your account with a second step at sign-in. Strongly recommended for the Super Admin and finance roles.</p>
+              <button className="btn primary" onClick={async () => { const r = await run(() => post('auth/2fa/setup')); if (r) setTfa(r); }}>Set up 2FA</button></>
+          )}
+        </div>
+      </div>
+      <div className="card mt">
+        <div className="card-head"><h3>My recent sign-ins</h3></div>
+        <Table search={false} rows={hist} pageSize={10} cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'success', label: 'Result', render: (r) => <Badge s={r.success ? 'completed' : 'failed'}>{r.success ? 'Success' : 'Failed'}</Badge> }, { k: 'reason', label: 'Detail' }, { k: 'ip', label: 'IP' }, { k: 'suspicious', label: '', render: (r) => r.suspicious ? <Badge s="high">New location</Badge> : null }]} />
+      </div>
+    </div>
+  );
+}

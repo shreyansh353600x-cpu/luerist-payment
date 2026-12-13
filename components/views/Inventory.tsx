@@ -1,0 +1,189 @@
+'use client';
+import React, { useState } from 'react';
+import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg } from '../ui';
+
+const CATEGORIES = ['Sunscreen', 'Lip Gloss', 'Lip Tint', 'Lip Balm', 'Lip Oil', 'Accessories', 'Packaging Materials', 'Other Products'];
+const MOVES: [string, string][] = [
+  ['transfer', 'Transfer between locations'], ['event_allocation', 'Allocate to event / stall'], ['event_return', 'Return from event / stall'], ['reserve', 'Reserve stock'], ['release', 'Release reserved stock'],
+  ['damage', 'Move to damaged area'], ['return_to_stock', 'Returned goods → back to stock (after inspection)'], ['write_off', 'Write off damaged (approval)'], ['expiry_removal', 'Remove expired stock (approval)'],
+  ['adjust_out', 'Adjust down — shortage found (approval)'], ['adjust_in', 'Adjust up — extra found (approval)'],
+];
+
+function ProductForm({ init, onClose, onDone }: any) {
+  const { lookups, reloadLookups } = useApp();
+  const { run, busy } = useAction();
+  const [v, setV] = useState<any>({ unit: 'pcs', gst_rate: 18, status: 'active', ...init });
+  const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
+  return (
+    <Drawer title={v.id ? `Edit ${v.sku}` : 'New product'} onClose={onClose} wide
+      foot={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { const r = await run(() => (v.id ? patch(`products/${v.id}`, v) : post('products', v)), 'Product saved'); if (r) { reloadLookups(); onDone(); } }}>Save</button></>}>
+      <div className="form three">
+        <Field label="SKU" req><input value={v.sku || ''} onChange={(e) => setV({ ...v, sku: e.target.value.toUpperCase() })} /></Field>
+        <Field label="Product name" req><input value={v.name || ''} onChange={s('name')} /></Field>
+        <Field label="Category"><Select value={v.category} onChange={s('category')} options={CATEGORIES.map((c) => [c, c])} /></Field>
+        <Field label="Shade"><input value={v.shade || ''} onChange={s('shade')} /></Field>
+        <Field label="Variant"><input value={v.variant || ''} onChange={s('variant')} /></Field>
+        <Field label="Size"><input value={v.size || ''} onChange={s('size')} placeholder="5 ml" /></Field>
+        <Field label="Unit"><Select value={v.unit} onChange={s('unit')} allowEmpty={false} options={[['pcs', 'pcs'], ['ml', 'ml'], ['g', 'g'], ['set', 'set']]} /></Field>
+        <Field label="Manufacturer"><Select value={v.manufacturer_id} onChange={s('manufacturer_id')} options={(lookups?.parties || []).filter((p: any) => p.categories.includes('manufacturer')).map((p: any) => [p.id, p.name])} /></Field>
+        <Field label="HSN code"><input value={v.hsn || ''} onChange={s('hsn')} /></Field>
+        <Field label="Base cost" hint="Used until a batch cost is known"><input type="number" value={v.base_cost ?? ''} onChange={s('base_cost')} /></Field>
+        <Field label="MRP"><input type="number" value={v.mrp ?? ''} onChange={s('mrp')} /></Field>
+        <Field label="Selling price"><input type="number" value={v.selling_price ?? ''} onChange={s('selling_price')} /></Field>
+        <Field label="GST %"><Select value={String(v.gst_rate)} onChange={s('gst_rate')} allowEmpty={false} options={[['0', '0%'], ['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>
+        <Field label="Current discount %"><input type="number" value={v.current_discount ?? ''} onChange={s('current_discount')} /></Field>
+        <Field label="Max allowed discount %"><input type="number" value={v.max_discount ?? ''} onChange={s('max_discount')} /></Field>
+        <Field label="Reorder level"><input type="number" value={v.reorder_level ?? ''} onChange={s('reorder_level')} /></Field>
+        <Field label="Status"><Select value={v.status} onChange={s('status')} allowEmpty={false} options={[['active', 'Active'], ['on_hold', 'On hold'], ['inactive', 'Discontinued']]} /></Field>
+        <Field label="Notes" full><textarea value={v.notes || ''} onChange={s('notes')} /></Field>
+      </div>
+    </Drawer>
+  );
+}
+
+function MovementForm({ init, onClose, onDone }: any) {
+  const { lookups, can } = useApp();
+  const { run, busy } = useAction();
+  const [v, setV] = useState<any>({ type: 'transfer', date: today(), ...init });
+  const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
+  const { data: stock } = useApi<any[]>(v.product_id ? `stock?product_id=${v.product_id}` : null, [v.product_id]);
+  const locs: any[] = lookups?.locations || [];
+  const needFrom = !['reserve', 'adjust_in', 'release', 'return_to_stock'].includes(v.type) || v.type === 'reserve';
+  const needTo = ['transfer', 'event_allocation', 'event_return', 'release', 'return_to_stock', 'adjust_in'].includes(v.type);
+  const approval = ['write_off', 'expiry_removal', 'adjust_out', 'adjust_in'].includes(v.type);
+  return (
+    <Drawer title="Stock movement" onClose={onClose} wide
+      foot={<><button className="btn" onClick={onClose}>Cancel</button>{approval && can('inventory', 'approve') && <button className="btn" disabled={busy} onClick={async () => (await run(() => post('stock/movements', { ...v, approve_now: true }), 'Done')) && onDone()}>Submit & approve</button>}<button className="btn primary" disabled={busy} onClick={async () => (await run(() => post('stock/movements', v), approval ? 'Sent for approval' : 'Stock moved')) && onDone()}>{approval ? 'Submit for approval' : 'Move stock'}</button></>}>
+      <div className="form">
+        <Field label="Movement" req full><Select value={v.type} onChange={s('type')} allowEmpty={false} options={MOVES} /></Field>
+        <Field label="Product" req><Select value={v.product_id} onChange={(x) => setV({ ...v, product_id: x, batch_id: '' })} options={(lookups?.products || []).map((p: any) => [p.id, `${p.name}${p.shade ? ' – ' + p.shade : ''} (${p.sku})`])} /></Field>
+        <Field label="Quantity" req><input type="number" value={v.qty || ''} onChange={s('qty')} /></Field>
+        {needFrom && v.type !== 'release' && <Field label="From location" req><Select value={v.from_location_id} onChange={s('from_location_id')} options={locs.map((l) => [l.id, `${l.name} (${title(l.type)})`])} /></Field>}
+        {(v.type === 'return_to_stock') && <Field label="From"><Select value={v.from_location_id} onChange={s('from_location_id')} options={locs.filter((l) => l.type === 'returns').map((l) => [l.id, l.name])} placeholder="Returns Area" /></Field>}
+        {needTo && <Field label="To location" req><Select value={v.to_location_id} onChange={s('to_location_id')} options={locs.filter((l) => String(l.id) !== String(v.from_location_id)).map((l) => [l.id, `${l.name} (${title(l.type)})`])} /></Field>}
+        <Field label="Batch" hint="Leave blank to pick earliest expiry first"><Select value={v.batch_id} onChange={s('batch_id')} options={Array.from(new Map((stock || []).filter((x) => !v.from_location_id || String(x.location_id) === String(v.from_location_id)).map((x) => [x.batch_id, x])).values()).map((x: any) => [x.batch_id, `${x.batch_no || '—'} · ${qty(x.qty)} at ${x.location}${x.expiry_date ? ' · exp ' + fdate(x.expiry_date) : ''}`])} placeholder="Auto (FEFO)" /></Field>
+        <Field label="Date"><input type="date" value={v.date} onChange={s('date')} /></Field>
+        <Field label="Received by"><input value={v.received_by || ''} onChange={s('received_by')} /></Field>
+        <Field label={approval ? 'Reason (required)' : 'Reason / note'} full><textarea value={v.reason || ''} onChange={s('reason')} /></Field>
+      </div>
+      {stock && stock.length > 0 && (
+        <div className="card mt"><div className="card-head"><h3>Current stock of this product</h3></div>
+          <Table search={false} rows={stock} cols={[{ k: 'location', label: 'Location' }, { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expired ? 'neg' : ''}>{fdate(r.expiry_date)}</span> }, { k: 'qty', label: 'Qty', num: true, sum: true }]} />
+        </div>
+      )}
+      {approval && <div className="warn-box mt">Write-offs and adjustments change stock value in the books, so they need approval. Nothing moves until it’s approved.</div>}
+    </Drawer>
+  );
+}
+
+export function Inventory() {
+  const { can, query, nav, reloadLookups } = useApp();
+  const [tab, setTab] = useState(query.get('tab') || 'products');
+  const [cat, setCat] = useState('');
+  const [prod, setProd] = useState<any>(null);
+  const [move, setMove] = useState<any>(null);
+  const [loc, setLoc] = useState<any>(null);
+  const [batch, setBatch] = useState<any>(null);
+  const focus = query.get('product');
+  const { data: products, reload } = useApi<any[]>(`products${qs({ category: cat })}`, [cat]);
+  const { data: stock } = useApi<any[]>(tab === 'stock' || tab === 'alerts' ? `stock${qs({ product_id: focus || '' })}` : null, [tab, focus]);
+  const { data: batches } = useApi<any[]>(tab === 'batches' || tab === 'alerts' ? 'stock/batches' : null, [tab]);
+  const { data: moves } = useApi<any[]>(tab === 'movements' ? `stock/movements${qs({ product_id: focus || '' })}` : null, [tab, focus]);
+  const { data: locs, reload: reloadLocs } = useApi<any[]>(tab === 'locations' ? 'locations' : null, [tab]);
+  const { data: hist } = useApi<any[]>(batch ? `stock/batches/${batch.id}/history` : null, [batch]);
+  const { run, busy } = useAction();
+  const totals = (products || []).reduce((a, p) => ({ avail: a.avail + Number(p.available), value: a.value + Number(p.stock_value), low: a.low + (Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level) ? 1 : 0), dmg: a.dmg + Number(p.damaged) }), { avail: 0, value: 0, low: 0, dmg: 0 });
+  const t = today();
+  const in90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  return (
+    <div>
+      <PageHead title="Inventory & Warehouse" sub="Finished goods and packaging stock by product, shade, batch and location">
+        {can('inventory', 'create') && <button className="btn" onClick={() => setMove({ product_id: focus || '' })}>Move / adjust stock</button>}
+        {can('inventory', 'create') && <button className="btn primary" onClick={() => setProd({})}>+ Product</button>}
+      </PageHead>
+      <div className="grid g4" style={{ marginBottom: 14 }}>
+        <Stat label="Sellable units" value={qty(totals.avail)} sub="Excludes expired, damaged, reserved" />
+        <Stat label="Stock value (at cost)" value={inr0(totals.value)} />
+        <Stat label="Low-stock products" value={totals.low} tone={totals.low ? 'neg' : ''} onClick={() => setTab('alerts')} />
+        <Stat label="Damaged units" value={qty(totals.dmg)} onClick={() => setTab('stock')} />
+      </div>
+      <Tabs tabs={[['products', 'Products'], ['stock', 'Stock by location'], ['batches', 'Batches & expiry'], ['movements', 'Movements'], ['alerts', 'Alerts'], ['locations', 'Locations']]} on={tab} set={setTab} />
+      {focus && <div className="row" style={{ marginBottom: 10 }}><span className="chip">Filtered to one product</span><button className="link small" onClick={() => nav('/inventory')}>clear</button></div>}
+      {tab === 'products' && (
+        <div className="card">
+          <Table rows={focus ? (products || []).filter((p) => String(p.id) === focus) : products} exportSet="products" onRow={(r) => setProd(r)}
+            tools={<Select value={cat} onChange={setCat} options={CATEGORIES.map((c) => [c, c])} placeholder="All categories" />}
+            cols={[
+              { k: 'sku', label: 'SKU', render: (r) => <span className="mono">{r.sku}</span> },
+              { k: 'name', label: 'Product', render: (r) => <div><b>{r.name}</b>{r.shade && ` – ${r.shade}`}<div className="small muted">{[r.category, r.variant, r.size].filter(Boolean).join(' · ')}</div></div>, text: (r) => `${r.name} ${r.shade} ${r.sku}` },
+              { k: 'mrp', label: 'MRP', money: true }, { k: 'available', label: 'Available', num: true, sum: true, render: (r) => <b className={Number(r.reorder_level) > 0 && Number(r.available) <= Number(r.reorder_level) ? 'neg' : ''}>{qty(r.available)}</b> },
+              { k: 'reserved', label: 'Reserved', num: true, sum: true }, { k: 'damaged', label: 'Damaged', num: true, sum: true }, { k: 'expired', label: 'Expired', num: true, sum: true }, { k: 'sold', label: 'Sold', num: true, sum: true },
+              { k: 'stock_value', label: 'Value', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
+            ]} />
+        </div>
+      )}
+      {tab === 'stock' && (
+        <div className="card">
+          <Table rows={stock} exportSet="stock" cols={[
+            { k: 'name', label: 'Product', render: (r) => <div><b>{r.name}</b>{r.shade && ` – ${r.shade}`}<div className="small muted mono">{r.sku}</div></div>, text: (r) => `${r.name} ${r.shade} ${r.sku} ${r.location}` },
+            { k: 'location', label: 'Location', render: (r) => <div>{r.location}<div className="small muted">{title(r.location_type)}</div></div> },
+            { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expired ? 'neg' : r.near_expiry ? 'small' : ''}>{fdate(r.expiry_date)} {r.expired && <Badge s="expired" />}{r.near_expiry && !r.expired && <Badge s="pending">Near</Badge>}</span> },
+            { k: 'qty', label: 'Qty', num: true, sum: true }, { k: 'unit_cost', label: 'Unit cost', money: true },
+          ]} />
+        </div>
+      )}
+      {tab === 'batches' && (
+        <div className="card">
+          <Table rows={batches} onRow={(r) => setBatch(r)} cols={[
+            { k: 'batch_no', label: 'Batch', render: (r) => <span className="mono">{r.batch_no}</span> }, { k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` },
+            { k: 'mfg_date', label: 'Mfg', render: (r) => fdate(r.mfg_date) }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expiry_date && r.expiry_date < t ? 'neg' : ''}>{fdate(r.expiry_date)}</span> },
+            { k: 'received_date', label: 'Received', render: (r) => fdate(r.received_date) }, { k: 'unit_cost', label: 'Unit cost', money: true }, { k: 'qty', label: 'In stock', num: true, sum: true },
+          ]} />
+        </div>
+      )}
+      {tab === 'movements' && (
+        <div className="card">
+          <Table rows={moves} exportSet="movements" cols={[
+            { k: 'code', label: 'ID', render: (r) => <div><span className="mono">{r.code}</span><div className="small muted">{fdate(r.movement_date)}</div></div> },
+            { k: 'movement_type', label: 'Type', render: (r) => title(r.movement_type) },
+            { k: 'name', label: 'Product', render: (r) => <div>{r.name}{r.shade ? ` – ${r.shade}` : ''}<div className="small muted">{r.batch_no}</div></div> },
+            { k: 'qty', label: 'Qty', num: true }, { k: 'from_name', label: 'From', render: (r) => r.from_name || '—' }, { k: 'to_name', label: 'To', render: (r) => r.to_name || '—' },
+            { k: 'reason', label: 'Reason' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
+          ]} />
+        </div>
+      )}
+      {tab === 'alerts' && (
+        <div className="grid g2">
+          <div className="card"><div className="card-head"><h3>Low / out of stock</h3></div>
+            <Table search={false} rows={(products || []).filter((p) => Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level))} cols={[{ k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` }, { k: 'available', label: 'Available', num: true }, { k: 'reorder_level', label: 'Reorder at', num: true }]} empty={<div className="empty">All good</div>} />
+          </div>
+          <div className="card"><div className="card-head"><h3>Expired or expiring in 90 days</h3></div>
+            <Table search={false} rows={(stock || []).filter((s) => s.expiry_date && s.expiry_date <= in90)} cols={[{ k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` }, { k: 'batch_no', label: 'Batch' }, { k: 'location', label: 'Where' }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expired ? 'neg' : ''}>{fdate(r.expiry_date)}</span> }, { k: 'qty', label: 'Qty', num: true }]} empty={<div className="empty">Nothing expiring soon</div>} />
+          </div>
+        </div>
+      )}
+      {tab === 'locations' && (
+        <div className="card">
+          <div className="card-head"><h3>Warehouses & stock locations</h3>{can('inventory', 'manage') && <button className="btn sm" onClick={() => setLoc({ type: 'warehouse' })}>+ Location</button>}</div>
+          <Table search={false} rows={locs} cols={[{ k: 'name', label: 'Location' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'address', label: 'Address' }, { k: 'units', label: 'Units', num: true, sum: true }]} />
+        </div>
+      )}
+      {prod && <ProductForm init={prod} onClose={() => setProd(null)} onDone={() => { setProd(null); reload(); }} />}
+      {move && <MovementForm init={move} onClose={() => setMove(null)} onDone={() => { setMove(null); reload(); }} />}
+      {loc && (
+        <Modal title="New location" onClose={() => setLoc(null)} foot={<><button className="btn" onClick={() => setLoc(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => post('locations', loc), 'Location added')) { setLoc(null); reloadLocs(); reloadLookups(); } }}>Add</button></>}>
+          <div className="form" style={{ gridTemplateColumns: '1fr' }}>
+            <Field label="Name"><input value={loc.name || ''} onChange={(e) => setLoc({ ...loc, name: e.target.value })} /></Field>
+            <Field label="Type"><Select value={loc.type} onChange={(x) => setLoc({ ...loc, type: x })} allowEmpty={false} options={[['warehouse', 'Warehouse'], ['stall', 'College stall'], ['event', 'Event location'], ['manufacturer', 'At manufacturer'], ['returns', 'Returns area'], ['damaged', 'Damaged stock area'], ['reserved', 'Reserved']]} /></Field>
+            <Field label="Address"><input value={loc.address || ''} onChange={(e) => setLoc({ ...loc, address: e.target.value })} /></Field>
+          </div>
+        </Modal>
+      )}
+      {batch && (
+        <Drawer title={`Batch ${batch.batch_no}`} sub={`${batch.name}${batch.shade ? ' – ' + batch.shade : ''}`} onClose={() => setBatch(null)}>
+          {!hist ? <Loading /> : <div className="card"><Table search={false} rows={hist} cols={[{ k: 'created_at', label: 'When', render: (r) => fdt(r.created_at) }, { k: 'movement_type', label: 'Type', render: (r) => title(r.movement_type) }, { k: 'qty', label: 'Qty', num: true }, { k: 'from_name', label: 'From' }, { k: 'to_name', label: 'To' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }]} /></div>}
+        </Drawer>
+      )}
+    </div>
+  );
+}
