@@ -1,6 +1,6 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg, SuperActions, useSuperDelete, PartyPicker } from '../ui';
+import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg, SuperActions, useSuperDelete, PartyPicker, useAsk } from '../ui';
 
 const LOC_TYPES: [string, string][] = [['warehouse', 'Warehouse'], ['stall', 'College stall'], ['event', 'Event location'], ['manufacturer', 'At manufacturer'], ['third_party', 'At a vendor / third party'], ['returns', 'Returns area'], ['damaged', 'Damaged stock area'], ['reserved', 'Reserved']];
 
@@ -96,7 +96,9 @@ export function Inventory() {
   const { data: hist } = useApi<any[]>(batch ? `stock/batches/${batch.id}/history` : null, [batch]);
   const { run, busy } = useAction();
   const del = useSuperDelete();
-  const totals = (products || []).reduce((a, p) => ({ avail: a.avail + Number(p.available), value: a.value + Number(p.stock_value), low: a.low + (Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level) ? 1 : 0), dmg: a.dmg + Number(p.damaged) }), { avail: 0, value: 0, low: 0, dmg: 0 });
+  const totals = (products || []).reduce((a, p) => ({ avail: a.avail + Number(p.available), gst: a.gst + Number(p.available_gst || 0), value: a.value + Number(p.stock_value), low: a.low + (Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level) ? 1 : 0), dmg: a.dmg + Number(p.damaged) }), { avail: 0, gst: 0, value: 0, low: 0, dmg: 0 });
+  const { data: pack, reload: reloadPack } = useApi<any>(tab === 'packaging' ? 'stock/packaging' : null, [tab]);
+  const ask = useAsk();
   const t = today();
   const in90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
   return (
@@ -106,21 +108,23 @@ export function Inventory() {
         {can('inventory', 'create') && <button className="btn primary" onClick={() => setProd({})}>+ Product</button>}
       </PageHead>
       <div className="grid g4" style={{ marginBottom: 14 }}>
-        <Stat label="Sellable units" value={qty(totals.avail)} sub="Excludes expired, damaged, reserved" />
+        <Stat label="Sellable units" value={qty(totals.avail)} sub={`${qty(totals.gst)} with GST bill · ${qty(totals.avail - totals.gst)} without GST`} />
         <Stat label="Stock value (at cost)" value={inr0(totals.value)} />
         <Stat label="Low-stock products" value={totals.low} tone={totals.low ? 'neg' : ''} onClick={() => setTab('alerts')} />
         <Stat label="Damaged units" value={qty(totals.dmg)} onClick={() => setTab('stock')} />
       </div>
-      <Tabs tabs={[['products', 'Products'], ['stock', 'Stock by location'], ['batches', 'Batches & expiry'], ['movements', 'Movements'], ['alerts', 'Alerts'], ['locations', 'Locations']]} on={tab} set={setTab} />
+      <Tabs tabs={[['products', 'Products'], ['stock', 'Stock by location'], ['packaging', 'Packaging & leftovers'], ['batches', 'Batches & expiry'], ['movements', 'Movements'], ['alerts', 'Alerts'], ['locations', 'Locations']]} on={tab} set={setTab} />
       {focus && <div className="row" style={{ marginBottom: 10 }}><span className="chip">Filtered to one product</span><button className="link small" onClick={() => nav('/inventory')}>clear</button></div>}
       {tab === 'products' && (
         <div className="card">
-          <Table rows={focus ? (products || []).filter((p) => String(p.id) === focus) : products} exportSet="products" onRow={(r) => setProd(r)}
+          <Table rows={(focus ? (products || []).filter((p) => String(p.id) === focus) : products || []).map((p) => ({ ...p, non_gst: Number(p.available) - Number(p.available_gst || 0) }))} exportSet="products" onRow={(r) => setProd(r)}
             tools={<Select value={cat} onChange={setCat} options={CATEGORIES.map((c) => [c, c])} placeholder="All categories" />}
             cols={[
               { k: 'sku', label: 'SKU', render: (r) => <span className="mono">{r.sku}</span> },
               { k: 'name', label: 'Product', render: (r) => <div><b>{r.name}</b>{r.shade && ` – ${r.shade}`}<div className="small muted">{[r.category, r.variant, r.size].filter(Boolean).join(' · ')}</div></div>, text: (r) => `${r.name} ${r.shade} ${r.sku}` },
               { k: 'mrp', label: 'MRP', money: true }, { k: 'available', label: 'Available', num: true, sum: true, render: (r) => <b className={Number(r.reorder_level) > 0 && Number(r.available) <= Number(r.reorder_level) ? 'neg' : ''}>{qty(r.available)}</b> },
+              { k: 'available_gst', label: 'With GST bill', num: true, sum: true }, { k: 'non_gst', label: 'Without GST', num: true, sum: true },
+              { k: 'at_vendors', label: 'At vendors', num: true, sum: true },
               { k: 'reserved', label: 'Reserved', num: true, sum: true }, { k: 'damaged', label: 'Damaged', num: true, sum: true }, { k: 'expired', label: 'Expired', num: true, sum: true }, { k: 'sold', label: 'Sold', num: true, sum: true },
               { k: 'stock_value', label: 'Value', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
             ]} />
@@ -132,14 +136,47 @@ export function Inventory() {
             { k: 'name', label: 'Product', render: (r) => <div><b>{r.name}</b>{r.shade && ` – ${r.shade}`}<div className="small muted mono">{r.sku}</div></div>, text: (r) => `${r.name} ${r.shade} ${r.sku} ${r.location}` },
             { k: 'location', label: 'Location', render: (r) => <div>{r.location}<div className="small muted">{title(r.location_type)}</div></div> },
             { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expired ? 'neg' : r.near_expiry ? 'small' : ''}>{fdate(r.expiry_date)} {r.expired && <Badge s="expired" />}{r.near_expiry && !r.expired && <Badge s="pending">Near</Badge>}</span> },
+            { k: 'gst_billed', label: 'GST', render: (r) => r.gst_billed ? <Badge s="approved">GST bill</Badge> : <span className="small muted">Without GST</span>, text: (r) => (r.gst_billed ? 'GST' : 'Without GST') },
             { k: 'qty', label: 'Qty', num: true, sum: true }, { k: 'unit_cost', label: 'Unit cost', money: true },
           ]} />
         </div>
       )}
+      {tab === 'packaging' && (!pack ? <Loading /> : (
+        <div className="stack">
+          <div className="grid g4">
+            <Stat hero label="Packaging in stock" value={qty(pack.totals.units)} sub={`Worth ${inr0(pack.totals.value)} at cost`} />
+            <Stat label="Left over (not needed by open orders)" value={qty(pack.totals.leftover_units)} sub={`Worth ${inr0(pack.totals.leftover_value)}`} />
+            <Stat label="Items" value={pack.items.length} />
+            <Stat label="Used in deliveries so far" value={qty(pack.items.reduce((a: number, x: any) => a + x.used, 0))} />
+          </div>
+          <div className="info-box small">Containers, tubes and other packaging — printed or plain — wherever they are (your warehouse, a printer, a manufacturer). <b>Needed</b> = what open manufacturing orders still need; <b>Left over</b> = spare stock you can use for the next order, bring back, or write off.</div>
+          {!pack.items.length && <div className="card card-pad empty">No packaging items yet. Add products with the category “Packaging Materials”.</div>}
+          {pack.items.map((x: any) => (
+            <div key={x.id} className="card">
+              <div className="card-head">
+                <div><h3 style={{ margin: 0 }}>{x.name}{x.shade ? ` – ${x.shade}` : ''}</h3><div className="small muted">{[x.sku, x.size, x.variant].filter(Boolean).join(' · ')} · cost {inr(x.unit_cost)} / {x.unit || 'pc'}</div></div>
+                <div className="row" style={{ gap: 16 }}>
+                  <span className="small">In stock <b>{qty(x.total)}</b></span>
+                  <span className="small">Needed <b>{qty(x.needed)}</b></span>
+                  <span className="small">Left over <b className={x.leftover < 0 ? 'neg' : 'pos'}>{x.leftover < 0 ? `short ${qty(-x.leftover)}` : qty(x.leftover)}</b>{x.leftover > 0 && <span className="muted"> ({inr0(x.leftover_value)})</span>}</span>
+                  {can('inventory', 'edit') && <button className="btn sm" onClick={async () => { const n = await ask({ title: `Note for ${x.name}${x.shade ? ' – ' + x.shade : ''}`, label: 'Where / condition / plan (e.g. 950 printed, kept at Ambala for next batch)', initial: x.notes || '' }); if (n !== null && (await run(() => patch(`products/${x.id}`, { notes: n }), 'Note saved'))) reloadPack(); }}>Note</button>}
+                </div>
+              </div>
+              {x.notes && <div className="small" style={{ padding: '0 14px 8px' }}>📝 {x.notes}</div>}
+              <Table search={false} rows={x.locations} cols={[
+                { k: 'location', label: 'Where', render: (r) => <div>{r.location}<div className="small muted">{title(r.location_type)}{r.party_name ? ` · ${r.party_name}` : ''}</div></div> },
+                { k: 'qty', label: 'Qty', num: true, sum: true }, { k: 'value', label: 'Value', money: true, sum: true },
+                { k: 'x', label: '', render: (r) => can('inventory', 'create') && <span className="row" style={{ gap: 4 }}><button className="btn sm" onClick={() => setMove({ type: 'transfer', product_id: x.id, from_location_id: r.location_id })}>Move</button><button className="btn sm ghost" onClick={() => setMove({ type: 'write_off', product_id: x.id, from_location_id: r.location_id })}>Write off</button></span> },
+              ]} empty={<div className="empty">None in stock</div>} />
+              {x.orders.length > 0 && <div className="small muted" style={{ padding: '8px 14px' }}>Needed for: {x.orders.map((o: any) => `${o.code} (${o.party}) ${qty(o.qty)}`).join(' · ')}</div>}
+            </div>
+          ))}
+        </div>
+      ))}
       {tab === 'batches' && (
         <div className="card">
           <Table rows={batches} onRow={(r) => setBatch(r)} cols={[
-            { k: 'batch_no', label: 'Batch', render: (r) => <span className="mono">{r.batch_no}</span> }, { k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` },
+            { k: 'batch_no', label: 'Batch', render: (r) => <span><span className="mono">{r.batch_no}</span> {r.gst_billed && <Badge s="approved">GST</Badge>}</span> }, { k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` },
             { k: 'mfg_date', label: 'Mfg', render: (r) => fdate(r.mfg_date) }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expiry_date && r.expiry_date < t ? 'neg' : ''}>{fdate(r.expiry_date)}</span> },
             { k: 'received_date', label: 'Received', render: (r) => fdate(r.received_date) }, { k: 'unit_cost', label: 'Unit cost', money: true }, { k: 'qty', label: 'In stock', num: true, sum: true },
           ]} />

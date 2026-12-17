@@ -18,6 +18,9 @@ export async function listProducts(ctx: Ctx, f: any) {
     `select p.*, m.name as manufacturer_name,
        coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id left join batches bt on bt.id = b.batch_id
                  where b.product_id = p.id and l.type = any($1) and (bt.expiry_date is null or bt.expiry_date >= $2)),0) as available,
+       coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id join batches bt on bt.id = b.batch_id
+                 where b.product_id = p.id and l.type = any($1) and (bt.expiry_date is null or bt.expiry_date >= $2) and bt.gst_billed),0) as available_gst,
+       coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id where b.product_id = p.id and l.type in ('manufacturer','third_party')),0) as at_vendors,
        coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id where b.product_id = p.id and l.type = 'reserved'),0) as reserved,
        coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id where b.product_id = p.id and l.type = 'damaged'),0) as damaged,
        coalesce((select sum(b.qty) from stock_balances b join locations l on l.id = b.location_id where b.product_id = p.id and l.type = 'returns'),0) as returned,
@@ -96,7 +99,7 @@ export async function stockDetail(ctx: Ctx, f: any) {
   const t = today();
   return q<any>(
     `select b.product_id, b.batch_id, b.location_id, b.qty, p.sku, p.name, p.shade, p.variant, l.name as location, l.type as location_type,
-       bt.batch_no, bt.mfg_date, bt.expiry_date, bt.unit_cost, (bt.expiry_date is not null and bt.expiry_date < $1) as expired,
+       bt.batch_no, bt.mfg_date, bt.expiry_date, bt.unit_cost, coalesce(bt.gst_billed, false) as gst_billed, (bt.expiry_date is not null and bt.expiry_date < $1) as expired,
        (bt.expiry_date is not null and bt.expiry_date between $1 and $2) as near_expiry
      from stock_balances b join products p on p.id = b.product_id join locations l on l.id = b.location_id left join batches bt on bt.id = b.batch_id
      where ($3::int is null or b.product_id = $3) and ($4::int is null or b.location_id = $4)
@@ -129,12 +132,14 @@ export async function available(c: Q, productId: number, locationId: number, bat
 }
 
 /** First-expiry-first-out allocation from a location, skipping expired batches. */
-export async function allocateFEFO(c: Q, productId: number, locationId: number, qty: number, batchId?: number | null) {
+/** stockType: 'gst' = only GST-billed stock, 'non_gst' = only stock bought without GST, otherwise any. */
+export async function allocateFEFO(c: Q, productId: number, locationId: number, qty: number, batchId?: number | null, stockType?: string | null) {
   await c.query(`select pg_advisory_xact_lock(7100000 + $1)`, [productId]);
+  const st = stockType === 'gst' ? 'and coalesce(bt.gst_billed,false)' : stockType === 'non_gst' ? 'and not coalesce(bt.gst_billed,false)' : '';
   const rows = await q<any>(
     `select b.batch_id, b.qty, coalesce(bt.unit_cost, p.base_cost) as unit_cost, bt.batch_no, bt.expiry_date
      from stock_balances b join products p on p.id = b.product_id left join batches bt on bt.id = b.batch_id
-     where b.product_id = $1 and b.location_id = $2 and b.qty > 0 and (bt.expiry_date is null or bt.expiry_date >= $3) ${batchId ? 'and b.batch_id = $4' : ''}
+     where b.product_id = $1 and b.location_id = $2 and b.qty > 0 and (bt.expiry_date is null or bt.expiry_date >= $3) ${st} ${batchId ? 'and b.batch_id = $4' : ''}
      order by bt.expiry_date nulls last, bt.id`,
     batchId ? [productId, locationId, today(), batchId] : [productId, locationId, today()],
     c,
@@ -149,7 +154,7 @@ export async function allocateFEFO(c: Q, productId: number, locationId: number, 
   }
   if (left > 0) {
     const p = await one<any>(`select sku, name from products where id = $1`, [productId], c);
-    throw new HttpError(400, `Not enough sellable stock for ${p?.name} (${p?.sku}). Short by ${left}.`);
+    throw new HttpError(400, `Not enough ${stockType === 'gst' ? 'GST-billed ' : stockType === 'non_gst' ? 'without-GST ' : ''}sellable stock for ${p?.name} (${p?.sku}). Short by ${left}.`);
   }
   return out;
 }
@@ -288,7 +293,7 @@ export async function listBatches(ctx: Ctx, f: any) {
   need(ctx, 'inventory', 'view');
   return q<any>(
     `select bt.*, p.sku, p.name, p.shade, coalesce((select sum(qty) from stock_balances s where s.batch_id = bt.id),0) as qty
-     from batches bt join products p on p.id = bt.product_id where ($1::int is null or bt.product_id = $1) order by bt.expiry_date nulls last`,
+     from batches bt join products p on p.id = bt.product_id where ($1::int is null or bt.product_id = $1) order by bt.expiry_date nulls last, bt.id desc`,
     [f.product_id ? Number(f.product_id) : null],
   );
 }

@@ -36,7 +36,8 @@ function computeTotals(b: any) {
     if (!(qty > 0)) throw bad(`Quantity is required for ${it.product_name || 'each item'}`);
     if (!(price >= 0)) throw bad(`Price is required for ${it.product_name || 'each item'}`);
     if (it.moq && qty < Number(it.moq) && !b.allow_below_moq) throw bad(`${it.product_name}${it.shade ? ' – ' + it.shade : ''}: quantity ${qty} is below MOQ ${it.moq}`);
-    return { ...it, quantity: qty, unit_price: price, amount: r2(qty * price), components: cleanComponents(it.components) };
+    const gq = it.gst_qty === undefined || it.gst_qty === null || it.gst_qty === '' ? null : Math.min(qty, Math.max(0, Number(it.gst_qty)));
+    return { ...it, quantity: qty, unit_price: price, amount: r2(qty * price), components: cleanComponents(it.components), gst_qty: gq };
   });
   if (!items.length) throw bad('Add at least one product line');
   const extras = (b.extra_charges || []).filter((x: any) => Number(x.amount) > 0).map((x: any) => ({ label: x.label || 'Additional charge', amount: r2(x.amount) }));
@@ -44,9 +45,13 @@ function computeTotals(b: any) {
   const subtotal = r2(items.reduce((s: number, i: any) => s + i.amount, 0) + extras.reduce((s: number, x: any) => s + x.amount, 0) + shipping);
   const gstApplicable = !!b.gst_applicable;
   const rate = gstApplicable ? Number(b.gst_rate || 0) : 0;
-  // GST can apply to only part of the order (e.g. the billed part of a deal); blank = the whole subtotal
-  const taxable = gstApplicable && b.gst_taxable !== undefined && b.gst_taxable !== null && b.gst_taxable !== '' ? Math.min(subtotal, Math.max(0, Number(b.gst_taxable))) : null;
+  // GST can apply to only some pieces (per line "GST pcs") or to a part of the amount; otherwise to the whole subtotal
+  const byPieces = gstApplicable && items.some((i: any) => i.gst_qty !== null);
+  const taxable = !gstApplicable ? null
+    : byPieces ? r2(items.reduce((s: number, i: any) => s + (i.gst_qty || 0) * i.unit_price, 0))
+    : b.gst_taxable !== undefined && b.gst_taxable !== null && b.gst_taxable !== '' ? Math.min(subtotal, Math.max(0, Number(b.gst_taxable))) : null;
   const gst = gstApplicable ? r2(((taxable ?? subtotal) * rate) / 100) : 0;
+  if (!gstApplicable) for (const i of items) i.gst_qty = null;
   return { items, extras, shipping, subtotal, gstApplicable, rate, gst, taxable: taxable === null ? null : r2(taxable), total: r2(subtotal + gst) };
 }
 
@@ -65,17 +70,17 @@ async function writeItems(c: Q, poId: number, items: any[]) {
       if (Number(ex.received_qty) > 0 && ex.product_id && it.product_id && Number(it.product_id) !== ex.product_id) throw bad(`${ex.product_name}: goods are already received, the product cannot be changed`);
       await c.query(
         `update po_items set product_id = $2, product_name = $3, category = $4, sku = $5, variant = $6, shade = $7, size = $8, unit = $9, description = $10, moq = $11,
-           quantity = $12, unit_price = $13, amount = $14, cost_parts = $15, components = $16 where id = $1`,
+           quantity = $12, unit_price = $13, amount = $14, cost_parts = $15, components = $16, gst_qty = $17 where id = $1`,
         [ex.id, it.product_id || ex.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
-          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components))],
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components)), it.gst_qty ?? null],
       );
       keep.add(ex.id);
     } else {
       const row = await one<any>(
-        `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning id`,
+        `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components, gst_qty)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning id`,
         [poId, it.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
-          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components))],
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components)), it.gst_qty ?? null],
         c,
       );
       keep.add(row.id);
@@ -111,12 +116,12 @@ async function restoreSnapshot(c: Q, poId: number, snap: any) {
   await c.query(`delete from po_items where po_id = $1 and not (id = any($2)) and not exists (select 1 from grn_items g where g.po_item_id = po_items.id)`, [poId, ids]);
   for (const it of snap.items) {
     await c.query(
-      `insert into po_items(id, po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      `insert into po_items(id, po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components, gst_qty)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        on conflict (id) do update set product_id = excluded.product_id, product_name = excluded.product_name, category = excluded.category, sku = excluded.sku, variant = excluded.variant,
          shade = excluded.shade, size = excluded.size, unit = excluded.unit, description = excluded.description, moq = excluded.moq, quantity = excluded.quantity,
-         unit_price = excluded.unit_price, amount = excluded.amount, cost_parts = excluded.cost_parts, components = excluded.components`,
-      [it.id, poId, it.product_id, it.product_name, it.category, it.sku, it.variant, it.shade, it.size, it.unit, it.description, it.moq, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(it.components || [])],
+         unit_price = excluded.unit_price, amount = excluded.amount, cost_parts = excluded.cost_parts, components = excluded.components, gst_qty = excluded.gst_qty`,
+      [it.id, poId, it.product_id, it.product_name, it.category, it.sku, it.variant, it.shade, it.size, it.unit, it.description, it.moq, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(it.components || []), it.gst_qty ?? null],
     );
   }
 }
@@ -215,7 +220,7 @@ registerApproval('po_change', {
       items: newItems, extra_charges: changes.extra_charges ?? po.extra_charges, shipping_charges: changes.shipping_charges ?? po.shipping_charges,
       gst_applicable: po.gst_applicable, gst_rate: po.gst_rate, gst_taxable: po.gst_taxable, allow_below_moq: true,
     });
-    for (const it of t.items) await c.query(`update po_items set quantity = $2, unit_price = $3, amount = $4 where id = $1`, [it.id, it.quantity, it.unit_price, it.amount]);
+    for (const it of t.items) await c.query(`update po_items set quantity = $2, unit_price = $3, amount = $4, gst_qty = $5 where id = $1`, [it.id, it.quantity, it.unit_price, it.amount, it.gst_qty]);
     await c.query(
       `update purchase_orders set extra_charges = $2, shipping_charges = $3, subtotal = $4, gst_amount = $5, total = $6,
          expected_delivery = coalesce($7, expected_delivery), payment_due_date = coalesce($8, payment_due_date), updated_at = now() where id = $1`,
@@ -419,7 +424,8 @@ export async function getPO(ctx: Ctx, id: number, partyScope?: number) {
     if (po.party_id !== partyScope || ['draft', 'pending_approval', 'approved', 'rejected'].includes(po.status)) throw forbidden('This order is not available to you');
   } else need(ctx, 'purchase_orders', 'view');
   const [items, hist, grns, bills, payments, changes, expenses] = await Promise.all([
-    q<any>(`select * from po_items where po_id = $1 order by id`, [id]),
+    q<any>(`select i.*, coalesce((select sum(gi.gst_qty) from grn_items gi join grns g on g.id = gi.grn_id where gi.po_item_id = i.id and g.status <> 'reversed' and g.deleted_at is null),0) as gst_received
+            from po_items i where i.po_id = $1 order by i.id`, [id]),
     q<any>(`select * from po_status_history where po_id = $1 order by id`, [id]),
     q<any>(`select g.*, l.name as location_name from grns g left join locations l on l.id = g.location_id where g.po_id = $1 and g.deleted_at is null order by g.id`, [id]),
     q<any>(`select * from purchase_bills where po_id = $1 and deleted_at is null order by id`, [id]),
@@ -566,32 +572,35 @@ export async function createGRN(ctx: Ctx, b: any) {
       const matPer = accepted > 0 ? matValue / accepted : 0;
       if (accepted <= 0) lostMaterials += matValue;
       const unitCost = Math.round((conv + matPer) * 10000) / 10000;
-      let batchId: number | null = null;
-      if (it.batch_no) {
-        const bt = await one<any>(
-          `insert into batches(product_id, batch_no, mfg_date, expiry_date, unit_cost, received_date, po_id, grn_id) values ($1,$2,$3,$4,$5,$6,$7,$8)
-           on conflict (product_id, batch_no) do update set expiry_date = coalesce(excluded.expiry_date, batches.expiry_date) returning id`,
-          [productId, String(it.batch_no).trim(), it.mfg_date || null, it.expiry_date || null, unitCost, date, po.id, grn.id],
-          c,
-        );
-        batchId = bt.id;
-      } else {
-        const bt = await one<any>(
-          `insert into batches(product_id, batch_no, unit_cost, received_date, po_id, grn_id) values ($1,$2,$3,$4,$5,$6) on conflict (product_id, batch_no) do update set unit_cost = excluded.unit_cost returning id`,
-          [productId, `${code}`, unitCost, date, po.id, grn.id],
-          c,
-        );
-        batchId = bt.id;
-      }
+      // GST-billed and without-GST units are kept in separate batches so stock shows how much of each is left to sell
+      const lineGst = !po.gst_applicable ? 0 : pi.gst_qty !== null && pi.gst_qty !== undefined ? Number(pi.gst_qty) : po.gst_taxable !== null && po.gst_taxable !== undefined ? 0 : Number(pi.quantity);
+      const gstBefore = await one<any>(
+        `select coalesce(sum(gi.gst_qty),0) as q from grn_items gi join grns g on g.id = gi.grn_id where gi.po_item_id = $1 and g.status <> 'reversed' and g.deleted_at is null`, [pi.id], c);
+      const gstDefault = Math.max(0, Math.min(accepted, lineGst - Number(gstBefore.q)));
+      const gstQty = it.gst_qty !== undefined && it.gst_qty !== null && it.gst_qty !== '' ? Math.min(accepted, Math.max(0, Number(it.gst_qty))) : gstDefault;
+      const plainQty = r2(accepted - gstQty);
+      const baseNo = it.batch_no ? String(it.batch_no).trim() : code;
+      const makeBatch = async (no: string, gst: boolean) => (await one<any>(
+        `insert into batches(product_id, batch_no, mfg_date, expiry_date, unit_cost, received_date, po_id, grn_id, gst_billed) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         on conflict (product_id, batch_no) do update set expiry_date = coalesce(excluded.expiry_date, batches.expiry_date), unit_cost = case when $10 then excluded.unit_cost else batches.unit_cost end,
+           grn_id = case when $10 then excluded.grn_id else batches.grn_id end
+         returning id`,
+        [productId, no, it.mfg_date || null, it.expiry_date || null, unitCost, date, po.id, grn.id, gst, !it.batch_no],
+        c,
+      )).id as number;
+      const plainBatch = plainQty > 0 || gstQty <= 0 ? await makeBatch(baseNo, false) : null;
+      const gstBatch = gstQty > 0 ? await makeBatch(`${baseNo}-GST`, true) : null;
+      const batchId = plainBatch ?? gstBatch;
       await c.query(
-        `insert into grn_items(grn_id, po_item_id, product_id, batch_id, batch_no, mfg_date, expiry_date, ordered_qty, dispatched_qty, received_qty, accepted_qty, damaged_qty, missing_qty, unit_cost, material_cost)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-        [grn.id, pi.id, productId, batchId, it.batch_no || code, it.mfg_date || null, it.expiry_date || null, pi.quantity, dispatched, received, accepted, dmg, missing, conv, Math.round(matPer * 10000) / 10000],
+        `insert into grn_items(grn_id, po_item_id, product_id, batch_id, batch_no, mfg_date, expiry_date, ordered_qty, dispatched_qty, received_qty, accepted_qty, damaged_qty, missing_qty, unit_cost, material_cost, gst_qty, gst_batch_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+        [grn.id, pi.id, productId, batchId, it.batch_no || code, it.mfg_date || null, it.expiry_date || null, pi.quantity, dispatched, received, accepted, dmg, missing, conv, Math.round(matPer * 10000) / 10000, gstQty, plainBatch && gstBatch ? gstBatch : null],
       );
-      if (accepted > 0) {
-        await addMovement(c, ctx, { date, product_id: productId, batch_id: batchId, to: loc.id, qty: accepted, type: 'purchase_receipt', unit_cost: unitCost, ref_module: 'grn', ref_id: grn.id, received_by: b.received_by });
-        value += accepted * conv;
-        newBatches.push({ batch_id: batchId!, weight: accepted * conv || 0.0001 });
+      for (const [bid, n] of [[plainBatch, plainQty], [gstBatch, gstQty]] as [number | null, number][]) {
+        if (!bid || !(n > 0)) continue;
+        await addMovement(c, ctx, { date, product_id: productId, batch_id: bid, to: loc.id, qty: n, type: 'purchase_receipt', unit_cost: unitCost, ref_module: 'grn', ref_id: grn.id, received_by: b.received_by });
+        value += n * conv;
+        newBatches.push({ batch_id: bid, weight: n * conv || 0.0001 });
       }
       if (dmg > 0 && damagedLoc) {
         await addMovement(c, ctx, { date, product_id: productId, batch_id: batchId, to: damagedLoc.id, qty: dmg, type: 'damaged_on_receipt', unit_cost: 0, ref_module: 'grn', ref_id: grn.id, reason: 'Damaged on receipt — claim with vendor' });

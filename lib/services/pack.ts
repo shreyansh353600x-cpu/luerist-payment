@@ -203,7 +203,7 @@ async function execute(c: Q, ctx: Ctx, pack: Pack) {
       const pid = it.product ? need(prod, it.product, 'product') : null;
       return {
         product_id: pid, product_name: it.name, shade: it.shade, size: it.size, unit: it.unit || 'pcs', quantity: it.qty, unit_price: it.rate, description: it.description,
-        category: it.category, sku: it.sku, cost_parts: it.cost_parts || {},
+        category: it.category, sku: it.sku, cost_parts: it.cost_parts || {}, gst_qty: it.gst_qty ?? null,
         components: (it.components || []).map((x: any) => ({ product_id: need(prod, x.product, 'product'), qty: x.qty })),
       };
     });
@@ -237,7 +237,7 @@ async function execute(c: Q, ctx: Ctx, pack: Pack) {
         const items = lines.filter((l) => l.product_id && (!pick || pick.some((x: any) => x.product_id === l.product_id))).map((l) => {
           const x = pick?.find((y: any) => y.product_id === l.product_id);
           const qty = x?.qty ?? r2(Number(l.quantity) - Number(l.received_qty));
-          return { po_item_id: l.id, product_id: l.product_id, dispatched_qty: qty, received_qty: qty, damaged_qty: x?.damaged || 0 };
+          return { po_item_id: l.id, product_id: l.product_id, dispatched_qty: qty, received_qty: qty, damaged_qty: x?.damaged || 0, gst_qty: x?.gst_qty };
         }).filter((x) => x.received_qty > 0);
         const g = await PO.createGRN(ctx, { po_id: po.id, receiving_date: e.date, location_id: await locOf(e.location), items, received_by: e.received_by || 'Imported', transport_details: e.transport, notes: e.notes });
         log.push(`Goods received ${g.code} for ${po.code} at ${e.location}`);

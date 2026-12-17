@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import * as CST from './services/costing';
 import * as PK from './services/pack';
 import { HttpError, dbConfigured, q, one } from './db';
 import { COOKIE, Ctx, loadCtx, can, need, hashPassword, passwordPolicy, audit } from './auth';
@@ -200,6 +201,7 @@ r('GET', 'stock', async ({ ctx, qs }) => I.stockDetail(ctx, qs));
 r('GET', 'stock/movements', async ({ ctx, qs }) => I.listMovements(ctx, qs));
 r('POST', 'stock/movements', async ({ ctx, b }) => I.createMovement(ctx, b));
 r('GET', 'stock/batches', async ({ ctx, qs }) => I.listBatches(ctx, qs));
+r('GET', 'stock/packaging', async ({ ctx }) => { need(ctx, 'inventory', 'view'); return CST.packagingReport(); });
 r('GET', 'stock/batches/:id/history', async ({ ctx, p }) => I.batchHistory(ctx, id(p)));
 r('GET', 'sales', async ({ ctx, qs }) => S.listSales(ctx, qs));
 r('POST', 'sales', async ({ ctx, b }) => S.createSale(ctx, b));

@@ -92,9 +92,10 @@ export async function createSale(ctx: Ctx | null, b: any, opts: { system?: boole
         loc.id, subtotal, discount, taxable, tax, shipping, total, b.payment_method || null, b.notes || null, ctx?.user?.id ?? null],
       c,
     );
+    if (['gst', 'non_gst'].includes(b.stock_type)) await c.query(`update sales_orders set stock_type = $2 where id = $1`, [so.id, b.stock_type]);
     let cogs = 0;
     for (const it of items) {
-      const allocs = await allocateFEFO(c, it.product.id, loc.id, it.qty, b.batch_id ? Number(b.batch_id) : null);
+      const allocs = await allocateFEFO(c, it.product.id, loc.id, it.qty, b.batch_id ? Number(b.batch_id) : null, b.stock_type);
       let cost = 0;
       for (const a of allocs) {
         await addMovement(c, ctx, { date, product_id: it.product.id, batch_id: a.batch_id, from: loc.id, qty: a.qty, type: 'customer_dispatch', unit_cost: a.unit_cost, ref_module: 'sales', ref_id: so.id });

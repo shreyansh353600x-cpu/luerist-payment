@@ -304,13 +304,13 @@ export function Modal({ title: t, onClose, children, foot }: { title: any; onClo
   );
 }
 
-type AskOpts = { title: string; label?: string; required?: boolean; confirm?: string; danger?: boolean; body?: any; fields?: { k: string; label: string; type?: string; options?: [string, string][] }[] };
+type AskOpts = { title: string; label?: string; initial?: string; required?: boolean; confirm?: string; danger?: boolean; body?: any; fields?: { k: string; label: string; type?: string; options?: [string, string][] }[] };
 const AskCtx = createContext<(o: AskOpts) => Promise<any>>(null as any);
 export const useAsk = () => useContext(AskCtx);
 export function AskProvider({ children }: { children: any }) {
   const [state, setState] = useState<{ o: AskOpts; resolve: (v: any) => void } | null>(null);
   const [vals, setVals] = useState<any>({});
-  const ask = useCallback((o: AskOpts) => new Promise<any>((resolve) => { setVals({}); setState({ o, resolve }); }), []);
+  const ask = useCallback((o: AskOpts) => new Promise<any>((resolve) => { setVals(o.initial ? { reason: o.initial } : {}); setState({ o, resolve }); }), []);
   const close = (v: any) => { state?.resolve(v); setState(null); };
   return (
     <AskCtx.Provider value={ask}>

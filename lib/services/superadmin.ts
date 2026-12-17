@@ -385,7 +385,7 @@ export async function editSale(ctx: Ctx, id: number, b: any) {
     const m: any = {
       channel: s.channel, order_date: s.order_date, location_id: s.location_id, customer_party_id: s.customer_party_id, customer_name: s.customer_name, customer_phone: s.customer_phone,
       customer_email: s.customer_email, customer_address: s.customer_address, customer_gstin: s.customer_gstin, place_of_supply: s.place_of_supply, shipping: s.shipping,
-      payment_method: s.payment_method, notes: s.notes, fulfilment_status: s.fulfilment_status === 'cancelled' ? undefined : s.fulfilment_status, source_order_id: s.source_order_id,
+      payment_method: s.payment_method, notes: s.notes, stock_type: s.stock_type || undefined, fulfilment_status: s.fulfilment_status === 'cancelled' ? undefined : s.fulfilment_status, source_order_id: s.source_order_id,
       prices_include_tax: inclusive, items: items.map((i) => ({ product_id: i.product_id, qty: Number(i.qty) - Number(i.returned_qty || 0), unit_price: i.unit_price, discount: i.discount, gst_rate: i.gst_rate })).filter((i) => i.qty > 0),
       ...b,
     };

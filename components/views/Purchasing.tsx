@@ -57,7 +57,7 @@ export function POForm({ id }: { id?: number }) {
   const [v, setV] = useState<any>(null);
   useEffect(() => {
     if (editing && existing) {
-      setV({ ...existing, items: existing.items.map((i: any) => ({ ...i, open: false, mats: false, components: (i.components || []).map((c: any) => ({ product_id: c.product_id, qty: c.qty })) })), extra_charges: existing.extra_charges || [], gst_part: existing.gst_taxable !== null && existing.gst_taxable !== undefined });
+      setV({ ...existing, items: existing.items.map((i: any) => ({ ...i, open: false, mats: false, components: (i.components || []).map((c: any) => ({ product_id: c.product_id, qty: c.qty })) })), extra_charges: existing.extra_charges || [], gst_part: existing.items.some((i: any) => i.gst_qty !== null && i.gst_qty !== undefined) || (existing.gst_taxable !== null && existing.gst_taxable !== undefined) });
     } else if (!editing && !v) {
       const type = query.get('type') === 'supply' ? 'supply' : 'manufacturing';
       setV({ order_type: type, party_id: query.get('party') || '', order_date: today(), items: [blankItem()], extra_charges: [], gst_applicable: true, gst_rate: 18, shipping_charges: '', transport_responsibility: 'manufacturer',
@@ -72,13 +72,15 @@ export function POForm({ id }: { id?: number }) {
   const itemsTotal = r2(v.items.reduce((s: number, i: any) => s + Number(i.quantity || 0) * Number(i.unit_price || 0), 0));
   const extras = r2(v.extra_charges.reduce((s: number, x: any) => s + Number(x.amount || 0), 0));
   const subtotal = r2(itemsTotal + extras + Number(v.shipping_charges || 0));
-  const taxable = v.gst_applicable && v.gst_part && v.gst_taxable !== '' && v.gst_taxable !== null && v.gst_taxable !== undefined ? Math.min(subtotal, Number(v.gst_taxable)) : subtotal;
+  const byPcs = !!(v.gst_applicable && v.gst_part);
+  const gstPcs = byPcs ? v.items.reduce((s: number, i: any) => s + Math.min(Number(i.quantity || 0), Number(i.gst_qty || 0)), 0) : 0;
+  const taxable = byPcs ? r2(v.items.reduce((s: number, i: any) => s + Math.min(Number(i.quantity || 0), Number(i.gst_qty || 0)) * Number(i.unit_price || 0), 0)) : subtotal;
   const gst = v.gst_applicable ? r2((taxable * Number(v.gst_rate || 0)) / 100) : 0;
   const total = r2(subtotal + gst);
   const party = (lookups?.parties || []).find((p: any) => String(p.id) === String(v.party_id));
   const lockedEdit = editing && !['draft', 'rejected'].includes(v.status);
   const save = async (extra: any) => {
-    const body = { ...v, ...extra, gst_taxable: v.gst_applicable && v.gst_part && v.gst_taxable !== '' ? v.gst_taxable : null, items: v.items.filter((i: any) => i.product_name || i.product_id) };
+    const body = { ...v, ...extra, gst_taxable: null, items: v.items.filter((i: any) => i.product_name || i.product_id).map((i: any) => ({ ...i, gst_qty: byPcs ? Number(i.gst_qty || 0) : null })) };
     const msg = lockedEdit ? (extra.approve_now ? 'Changes saved and approved' : 'Changes saved — sent for re-approval') : extra.save_as_draft ? 'Draft saved' : extra.approve_now ? 'Order created and approved' : 'Order submitted for approval';
     const r: any = await run(() => (editing ? patch(`purchase-orders/${id}`, { ...body, submit: !extra.save_as_draft }) : post('purchase-orders', body)), msg);
     if (r) nav(`/purchase-orders/${r.id}`);
@@ -122,7 +124,7 @@ export function POForm({ id }: { id?: number }) {
           <div className="row between"><h3 style={{ margin: 0 }}>Products, shades & quantities</h3><button className="btn sm" onClick={() => setV({ ...v, items: [...v.items, blankItem()] })}>+ Add shade / variant row</button></div>
           <div className="table-wrap mt">
             <table className="lines">
-              <thead><tr><th style={{ width: '24%' }}>Product (inventory SKU)</th><th>Product name</th><th>Shade</th><th>Variant / size</th><th style={{ width: 80 }}>MOQ</th><th style={{ width: 90 }}>Qty</th><th style={{ width: 110 }}>Price / unit</th><th className="right" style={{ width: 110 }}>Amount</th><th /></tr></thead>
+              <thead><tr><th style={{ width: '24%' }}>Product (inventory SKU)</th><th>Product name</th><th>Shade</th><th>Variant / size</th><th style={{ width: 80 }}>MOQ</th><th style={{ width: 90 }}>Qty</th>{byPcs && <th style={{ width: 90 }} title="Pieces on the GST bill">GST pcs</th>}<th style={{ width: 110 }}>Price / unit</th><th className="right" style={{ width: 110 }}>Amount</th><th /></tr></thead>
               <tbody>
                 {v.items.map((it: any, i: number) => {
                   const partsSum = r2(COST_PARTS.reduce((s, [k]) => s + Number(it.cost_parts?.[k] || 0), 0));
@@ -143,6 +145,7 @@ export function POForm({ id }: { id?: number }) {
                         <td><input value={[it.variant, it.size].filter(Boolean).join(' ') || ''} onChange={(e) => setItem(i, { variant: e.target.value })} /></td>
                         <td><input type="number" value={it.moq ?? ''} onChange={(e) => setItem(i, { moq: e.target.value })} /></td>
                         <td><input type="number" value={it.quantity ?? ''} onChange={(e) => setItem(i, { quantity: e.target.value })} style={it.moq && Number(it.quantity) < Number(it.moq) ? { borderColor: 'var(--red)' } : undefined} /></td>
+                        {byPcs && <td><input type="number" value={it.gst_qty ?? ''} placeholder="0" onChange={(e) => setItem(i, { gst_qty: e.target.value })} style={Number(it.gst_qty) > Number(it.quantity) ? { borderColor: 'var(--red)' } : undefined} title={`Without GST: ${Math.max(0, Number(it.quantity || 0) - Number(it.gst_qty || 0))}`} /></td>}
                         <td><input type="number" value={it.unit_price ?? ''} onChange={(e) => setItem(i, { unit_price: e.target.value })} /></td>
                         <td className="right" style={{ paddingTop: 12, fontWeight: 600 }}>{inr(Number(it.quantity || 0) * Number(it.unit_price || 0))}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>
@@ -152,7 +155,7 @@ export function POForm({ id }: { id?: number }) {
                         </td>
                       </tr>
                       {it.mats && (
-                        <tr><td colSpan={9}>
+                        <tr><td colSpan={10}>
                           <div className="fieldset" style={{ margin: '4px 0 10px' }}>
                             <div className="legend">Materials LUÉRIST sends for each unit · {it.product_name}{it.shade ? ' – ' + it.shade : ''}</div>
                             <div className="small muted" style={{ marginBottom: 6 }}>E.g. 1 container per lip gloss. When the finished goods arrive, these are deducted from the manufacturer’s location and their cost is added to the product’s cost.</div>
@@ -172,7 +175,7 @@ export function POForm({ id }: { id?: number }) {
                         </td></tr>
                       )}
                       {it.open && (
-                        <tr><td colSpan={9}>
+                        <tr><td colSpan={10}>
                           <div className="fieldset" style={{ margin: '4px 0 10px' }}>
                             <div className="legend">Per-unit cost breakdown · {it.product_name}{it.shade ? ' – ' + it.shade : ''}</div>
                             <div className="row">
@@ -226,8 +229,8 @@ export function POForm({ id }: { id?: number }) {
               <Field label="Shipping charged by party"><input type="number" value={v.shipping_charges ?? ''} onChange={s('shipping_charges')} /></Field>
               <Field label="GST applicable?"><YesNo value={!!v.gst_applicable} onChange={(x) => setV({ ...v, gst_applicable: x })} /></Field>
               {v.gst_applicable && <Field label="GST rate"><Select value={String(v.gst_rate)} onChange={s('gst_rate')} allowEmpty={false} options={[['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>}
-              {v.gst_applicable && <Field label="GST on"><Seg opts={[['all', 'Whole order'], ['part', 'Only part']]} on={v.gst_part ? 'part' : 'all'} set={(x) => setV({ ...v, gst_part: x === 'part' })} /></Field>}
-              {v.gst_applicable && v.gst_part && <Field label="Amount with GST bill (₹)" hint="The rest is without GST"><input type="number" value={v.gst_taxable ?? ''} onChange={s('gst_taxable')} /></Field>}
+              {v.gst_applicable && <Field label="GST bill on" full><Seg opts={[['all', 'All pieces'], ['part', 'Only some pieces']]} on={v.gst_part ? 'part' : 'all'} set={(x) => setV({ ...v, gst_part: x === 'part' })} /></Field>}
+              {byPcs && <div className="info-box small full">Enter <b>GST pcs</b> on each product line above. Those pieces come in as <b>GST stock</b>, the rest as <b>without-GST stock</b> — Inventory shows how much of each is left to sell. GST on {inr(taxable)} ({qty(gstPcs)} pcs) = {inr(gst)}.</div>}
             </div>
           </div>
           <div className="card card-pad">
@@ -240,7 +243,7 @@ export function POForm({ id }: { id?: number }) {
               <Field label="Supporting document" full><FileField value={v.documents?.[0]} onChange={(fid) => setV({ ...v, documents: fid ? [fid] : [] })} module="purchase_orders" /></Field>
             </div>
             <div className="mt" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-              {[['Items', itemsTotal], ['Additional charges', extras], ['Shipping', Number(v.shipping_charges || 0)], ['Subtotal', subtotal], [v.gst_applicable ? `GST @ ${v.gst_rate}%${v.gst_part ? ` on ${inr(taxable)}` : ''}` : 'GST (not applicable)', gst]].map(([l, x]: any) => <div key={l} className="row between small"><span className="muted">{l}</span><span>{inr(x)}</span></div>)}
+              {[['Items', itemsTotal], ['Additional charges', extras], ['Shipping', Number(v.shipping_charges || 0)], ['Subtotal', subtotal], [v.gst_applicable ? `GST @ ${v.gst_rate}%${byPcs ? ` on ${inr(taxable)} (${qty(gstPcs)} pcs)` : ''}` : 'GST (not applicable)', gst]].map(([l, x]: any) => <div key={l} className="row between small"><span className="muted">{l}</span><span>{inr(x)}</span></div>)}
               <div className="row between mt"><b>Order total</b><b style={{ fontSize: 20, color: 'var(--brand)' }}>{inr(total)}</b></div>
               {Number(v.advance_amount) > 0 && <div className="row between small"><span className="muted">Remaining after advance</span><span>{inr(total - Number(v.advance_amount))}</span></div>}
             </div>
@@ -310,7 +313,9 @@ export function PODetail({ id }: { id: number }) {
           <div className="card-head"><h3>Items</h3>{locked && <span className="small muted">{Number(po.revision) > 1 ? `Revision ${po.revision} · ` : ''}Changes after approval need re-approval</span>}</div>
           <Table search={false} rows={po.items} foot cols={[
             { k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">{[i.sku, i.variant, i.size].filter(Boolean).join(' · ')}</div><ComponentsNote item={i} /></div> },
-            { k: 'moq', label: 'MOQ', num: true }, { k: 'quantity', label: 'Ordered', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true },
+            { k: 'moq', label: 'MOQ', num: true }, { k: 'quantity', label: 'Ordered', num: true, sum: true },
+            ...(po.items.some((i: any) => i.gst_qty !== null && i.gst_qty !== undefined) ? [{ k: 'gst_qty', label: 'GST pcs', num: true, sum: true }] : []),
+            { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true },
             { k: 'received_qty', label: 'Received', num: true, sum: true }, { k: 'accepted_qty', label: 'Accepted', num: true, sum: true }, { k: 'damaged_qty', label: 'Damaged', num: true, sum: true },
           ]} />
           <OrderCharges po={po} />
@@ -406,9 +411,9 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
   const { run, busy } = useAction();
   const [v, setV] = useState<any>(edit
     ? { po_id: po.id, receiving_date: edit.receiving_date, dispatch_date: edit.dispatch_date, location_id: edit.location_id, received_by: edit.received_by, transport_details: edit.transport_details, challan_file_id: edit.challan_file_id, notes: edit.notes,
-        items: po.items.map((i: any) => { const o = edit.items.find((x: any) => x.po_item_id === i.id); return { po_item_id: i.id, product_id: o?.product_id || i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: Number(i.received_qty) - Number(o?.received_qty || 0), dispatched_qty: o?.dispatched_qty ?? 0, received_qty: o?.received_qty ?? 0, damaged_qty: o?.damaged_qty ?? 0, batch_no: o && o.batch_no !== edit.code ? o.batch_no : '', mfg_date: o?.mfg_date || '', expiry_date: o?.expiry_date || '' }; }) }
+        items: po.items.map((i: any) => { const o = edit.items.find((x: any) => x.po_item_id === i.id); return { po_item_id: i.id, product_id: o?.product_id || i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: Number(i.received_qty) - Number(o?.received_qty || 0), dispatched_qty: o?.dispatched_qty ?? 0, received_qty: o?.received_qty ?? 0, damaged_qty: o?.damaged_qty ?? 0, gst_qty: o ? Number(o.gst_qty || 0) : '', gst_line: lineGstOf(po, i), batch_no: o && o.batch_no !== edit.code ? o.batch_no : '', mfg_date: o?.mfg_date || '', expiry_date: o?.expiry_date || '' }; }) }
     : { po_id: po.id, receiving_date: today(), location_id: (lookups?.locations || []).find((l: any) => l.type === 'warehouse')?.id || '',
-    items: po.items.map((i: any) => { const left = Math.max(0, Number(i.quantity) - Number(i.received_qty)); return { po_item_id: i.id, product_id: i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: i.received_qty, dispatched_qty: left, received_qty: left, damaged_qty: 0, batch_no: '', mfg_date: '', expiry_date: '' }; }) });
+    items: po.items.map((i: any) => { const left = Math.max(0, Number(i.quantity) - Number(i.received_qty)); const gl = lineGstOf(po, i); return { po_item_id: i.id, product_id: i.product_id || '', name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}`, ordered: i.quantity, already: i.received_qty, dispatched_qty: left, received_qty: left, damaged_qty: 0, gst_qty: Math.max(0, Math.min(left, gl - Number(i.gst_received || 0))), gst_line: gl, batch_no: '', mfg_date: '', expiry_date: '' }; }) });
   const [newProd, setNewProd] = useState<any>(null);
   const set = (i: number, p: any) => setV({ ...v, items: v.items.map((x: any, j: number) => (j === i ? { ...x, ...p } : x)) });
   const products: any[] = lookups?.products || [];
@@ -426,7 +431,7 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
       </div>
       <div className="table-wrap mt">
         <table className="lines">
-          <thead><tr><th>Item</th><th style={{ width: 200 }}>Inventory SKU</th><th>Batch no.</th><th>Mfg</th><th>Expiry</th><th>Dispatched</th><th>Received</th><th>Damaged</th><th>Accepted</th><th>Missing</th></tr></thead>
+          <thead><tr><th>Item</th><th style={{ width: 200 }}>Inventory SKU</th><th>Batch no.</th><th>Mfg</th><th>Expiry</th><th>Dispatched</th><th>Received</th><th>Damaged</th><th>Accepted</th>{po.gst_applicable && <th title="Of the accepted pieces, how many are on the GST bill">GST pcs</th>}<th>Missing</th></tr></thead>
           <tbody>
             {v.items.map((it: any, i: number) => {
               const acc = Math.max(0, Number(it.received_qty || 0) - Number(it.damaged_qty || 0));
@@ -448,6 +453,7 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
                   <td><input type="number" value={it.received_qty} onChange={(e) => set(i, { received_qty: e.target.value })} /></td>
                   <td><input type="number" value={it.damaged_qty} onChange={(e) => set(i, { damaged_qty: e.target.value })} /></td>
                   <td style={{ paddingTop: 12, fontWeight: 700 }} className="pos">{qty(acc)}</td>
+                  {po.gst_applicable && <td><input type="number" value={it.gst_qty} onChange={(e) => set(i, { gst_qty: e.target.value })} style={Number(it.gst_qty) > acc ? { borderColor: 'var(--red)' } : undefined} /><div className="small muted">{Number(it.gst_line) > 0 ? `of ${qty(it.gst_line)} on bill` : 'no GST pcs'}</div></td>}
                   <td style={{ paddingTop: 12, fontWeight: 700 }} className={miss ? 'neg' : ''}>{qty(miss)}</td>
                 </tr>
               );
@@ -459,7 +465,7 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
         <span>Dispatched <b>{qty(totals.d)}</b></span><span>Received <b>{qty(totals.r)}</b></span><span>Damaged <b>{qty(totals.dmg)}</b></span>
         <span className={totals.d - totals.r > 0 ? 'neg' : ''}>Shortage <b>{qty(Math.max(0, totals.d - totals.r))}</b></span>
       </div>
-      <div className="info-box mt">Only accepted quantity becomes sellable stock. Damaged units go to the Damaged Stock Area; shortages are flagged on the order.</div>
+      <div className="info-box mt">Only accepted quantity becomes sellable stock. Damaged units go to the Damaged Stock Area; shortages are flagged on the order.{po.gst_applicable ? ' GST pcs become GST stock; the rest is without-GST stock.' : ''}</div>
       {po.order_type === 'manufacturing' && po.items.some((i: any) => (i.components || []).length) && (
         <div className={v.skip_materials ? 'warn-box mt' : 'info-box mt'}>
           <b>Our materials used:</b>{' '}
@@ -569,11 +575,19 @@ export function GRNList() {
           {!g ? <Loading /> : (
             <div className="stack">
               <KV items={[['Status', <Badge key="s" s={g.status} />], ['Received on', fdate(g.receiving_date)], ['Dispatched on', fdate(g.dispatch_date)], ['Location', g.location_name], ['Received by', g.received_by], ['Transport', g.transport_details], ['Ledger txn', g.txn_no], ['Notes', g.notes]]} />
-              <div className="card"><Table search={false} rows={g.items} cols={[{ k: 'name', label: 'Product', render: (i) => `${i.name}${i.shade ? ' – ' + i.shade : ''}` }, { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (i) => fdate(i.expiry_date) }, { k: 'dispatched_qty', label: 'Dispatched', num: true }, { k: 'received_qty', label: 'Received', num: true }, { k: 'accepted_qty', label: 'Accepted', num: true }, { k: 'damaged_qty', label: 'Damaged', num: true }, { k: 'missing_qty', label: 'Missing', num: true }]} /></div>
+              <div className="card"><Table search={false} rows={g.items} cols={[{ k: 'name', label: 'Product', render: (i) => `${i.name}${i.shade ? ' – ' + i.shade : ''}` }, { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (i) => fdate(i.expiry_date) }, { k: 'dispatched_qty', label: 'Dispatched', num: true }, { k: 'received_qty', label: 'Received', num: true }, { k: 'accepted_qty', label: 'Accepted', num: true }, { k: 'gst_qty', label: 'GST pcs', num: true }, { k: 'damaged_qty', label: 'Damaged', num: true }, { k: 'missing_qty', label: 'Missing', num: true }]} /></div>
             </div>
           )}
         </Drawer>
       )}
     </div>
   );
+}
+
+/** Pieces of an order line that are on the GST bill. */
+export function lineGstOf(po: any, i: any) {
+  if (!po.gst_applicable) return 0;
+  if (i.gst_qty !== null && i.gst_qty !== undefined) return Number(i.gst_qty);
+  if (po.gst_taxable !== null && po.gst_taxable !== undefined) return 0;
+  return Number(i.quantity);
 }

@@ -125,7 +125,7 @@ export function PortalOrder({ id }: { id: number }) {
       <div className="grid g3 mt">
         <div className="card span2">
           <div className="card-head"><h3>Items</h3><span className="small muted">🔒 Approved price & quantity</span></div>
-          <Table search={false} rows={po.items} cols={[{ k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade ? ' – ' + i.shade : ''}<ComponentsNote item={i} /></div> }, { k: 'quantity', label: 'Qty', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'accepted_qty', label: 'Received by LUÉRIST', num: true }]} />
+          <Table search={false} rows={po.items} cols={[{ k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade ? ' – ' + i.shade : ''}<ComponentsNote item={i} /></div> }, { k: 'quantity', label: 'Qty', num: true, sum: true }, ...(po.items.some((i: any) => i.gst_qty !== null && i.gst_qty !== undefined) ? [{ k: 'gst_qty', label: 'On GST bill', num: true, sum: true }] : []), { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'accepted_qty', label: 'Received by LUÉRIST', num: true }]} />
           <OrderCharges po={po} />
           {!['completed', 'cancelled'].includes(po.status) && <div style={{ padding: 12 }}><button className="btn sm" onClick={() => setCr({ reason: '', items: po.items.map((i: any) => ({ id: i.id, quantity: i.quantity, unit_price: i.unit_price, name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` })) })}>Request a change</button></div>}
         </div>
@@ -167,7 +167,9 @@ export function OrderCharges({ po }: { po: any }) {
   const rows: [string, number][] = [];
   for (const x of po.extra_charges || []) rows.push([x.label, Number(x.amount)]);
   if (Number(po.shipping_charges) > 0) rows.push(['Shipping', Number(po.shipping_charges)]);
-  if (po.gst_applicable) rows.push([`GST @ ${Number(po.gst_rate)}%${po.gst_taxable !== null && po.gst_taxable !== undefined ? ` on ${inr0(po.gst_taxable)}` : ''}`, Number(po.gst_amount)]);
+  const pcs = (po.items || []).filter((i: any) => i.gst_qty !== null && i.gst_qty !== undefined);
+  const pcsTxt = pcs.length ? ` (${pcs.reduce((a: number, i: any) => a + Number(i.gst_qty), 0).toLocaleString('en-IN')} pcs)` : '';
+  if (po.gst_applicable) rows.push([`GST @ ${Number(po.gst_rate)}%${po.gst_taxable !== null && po.gst_taxable !== undefined ? ` on ${inr0(po.gst_taxable)}${pcsTxt}` : ''}`, Number(po.gst_amount)]);
   if (!rows.length) return null;
   return (
     <div style={{ padding: '8px 14px 12px' }}>

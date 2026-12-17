@@ -832,4 +832,15 @@ create index if not exists cost_allocations_grn on cost_allocations (grn_id);
 create index if not exists cost_allocations_po on cost_allocations (po_id);
 `,
   },
+  {
+    version: 5,
+    name: 'GST-billed and without-GST stock',
+    sql: `
+alter table batches add column if not exists gst_billed boolean not null default false;
+alter table po_items add column if not exists gst_qty numeric(12,2);
+alter table grn_items add column if not exists gst_qty numeric(12,2) not null default 0;
+alter table grn_items add column if not exists gst_batch_id int references batches(id);
+alter table sales_orders add column if not exists stock_type text;
+`,
+  },
 ];

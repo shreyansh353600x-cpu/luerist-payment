@@ -69,8 +69,10 @@ export async function spreadCost(c: Q, amount: number, targets: { batch_id: numb
 /** Batches received on an order (not reversed), weighted by the value received. */
 async function orderBatches(c: Q, poId: number) {
   const rows = await q<any>(
-    `select gi.batch_id, sum(gi.accepted_qty * gi.unit_cost) as w from grn_items gi join grns g on g.id = gi.grn_id
-     where g.po_id = $1 and g.status <> 'reversed' and g.deleted_at is null and gi.accepted_qty > 0 group by gi.batch_id`,
+    `select m.batch_id, sum(m.qty * coalesce((select gi.unit_cost from grn_items gi where gi.grn_id = g.id and gi.product_id = m.product_id limit 1), m.unit_cost)) as w
+     from stock_movements m join grns g on g.id = m.ref_id
+     where m.ref_module = 'grn' and m.movement_type = 'purchase_receipt' and m.status = 'completed' and m.batch_id is not null
+       and g.po_id = $1 and g.status <> 'reversed' and g.deleted_at is null group by m.batch_id`,
     [poId],
     c,
   );
@@ -182,7 +184,7 @@ export async function revertSourceCost(c: Q, ctx: Ctx, sourceType: string, sourc
 export async function revertGRNCost(c: Q, grnId: number, poId: number | null) {
   const rows = await q<any>(
     `select a.* from cost_allocations a where a.status = 'active' and a.batch_id is not null
-       and (a.grn_id = $1 or a.batch_id in (select batch_id from grn_items where grn_id = $1 and batch_id is not null))`,
+       and (a.grn_id = $1 or a.batch_id in (select batch_id from stock_movements where ref_module = 'grn' and ref_id = $1 and movement_type = 'purchase_receipt' and batch_id is not null))`,
     [grnId],
     c,
   );
@@ -303,4 +305,58 @@ export async function partyMaterials(c: Q | null, partyId: number, poId?: number
     .map((x) => ({ ...x, needed: needed[x.product_id] || 0, spare: r2(x.in_hand - (needed[x.product_id] || 0)) }))
     .filter((x) => !poId || x.needed > 0);
   return { sites, items };
+}
+
+/**
+ * Packaging & leftovers: every packaging item (or anything used as a material in an order) — where it is, how much open
+ * manufacturing orders still need, and how much is left over (e.g. printed empty containers lying with a manufacturer).
+ */
+export async function packagingReport() {
+  const usedIds = (await q<any>(`select distinct (x->>'product_id')::int as id from po_items i, jsonb_array_elements(i.components) x`)).map((r) => r.id).filter(Boolean);
+  const prods = await q<any>(
+    `select p.id, p.sku, p.name, p.shade, p.size, p.variant, p.unit, p.notes, p.base_cost, p.category from products p
+     where p.deleted_at is null and (p.category = 'Packaging Materials' or p.id = any($1)) order by p.name, p.shade`,
+    [usedIds],
+  );
+  const ids = prods.map((p) => p.id);
+  if (!ids.length) return { items: [], totals: { units: 0, value: 0, leftover_units: 0, leftover_value: 0 } };
+  const stock = await q<any>(
+    `select b.product_id, b.location_id, l.name as location, l.type as location_type, pt.name as party_name, sum(b.qty) as qty,
+       sum(b.qty * coalesce(bt.unit_cost, p.base_cost)) as value
+     from stock_balances b join locations l on l.id = b.location_id join products p on p.id = b.product_id left join batches bt on bt.id = b.batch_id left join parties pt on pt.id = l.party_id
+     where b.product_id = any($1) and b.qty > 0 group by b.product_id, b.location_id, l.name, l.type, pt.name order by l.name`,
+    [ids],
+  );
+  const used = await q<any>(`select product_id, sum(qty) as qty from stock_movements where movement_type = 'production_consumption' and status = 'completed' and product_id = any($1) group by product_id`, [ids]);
+  const lines = await q<any>(
+    `select po.id as po_id, po.code, pt.name as party, i.quantity, i.received_qty, i.components from po_items i join purchase_orders po on po.id = i.po_id join parties pt on pt.id = po.party_id
+     where po.order_type = 'manufacturing' and po.deleted_at is null and po.status not in ('draft','rejected','cancelled','completed','delivered') and jsonb_array_length(i.components) > 0`,
+  );
+  const need: Record<number, Record<string, any>> = {};
+  for (const l of lines) {
+    const open = Math.max(0, Number(l.quantity) - Number(l.received_qty));
+    for (const comp of cleanComponents(l.components)) {
+      const byOrder = (need[comp.product_id] ||= {});
+      const k = l.code;
+      byOrder[k] = byOrder[k] || { po_id: l.po_id, code: l.code, party: l.party, qty: 0 };
+      byOrder[k].qty = r2(byOrder[k].qty + open * comp.qty);
+    }
+  }
+  const items = prods.map((p) => {
+    const locs = stock.filter((s) => s.product_id === p.id).map((s) => ({ ...s, qty: Number(s.qty), value: r2(s.value) }));
+    const total = r2(locs.reduce((a, s) => a + s.qty, 0));
+    const value = r2(locs.reduce((a, s) => a + s.value, 0));
+    const orders = Object.values(need[p.id] || {});
+    const needed = r2(orders.reduce((a: number, o: any) => a + o.qty, 0));
+    const avg = total > 0 ? value / total : Number(p.base_cost);
+    const leftover = r2(total - needed);
+    return { ...p, locations: locs, total, value, used: Number(used.find((u) => u.product_id === p.id)?.qty || 0), needed, orders, leftover, leftover_value: r2(Math.max(0, leftover) * avg), unit_cost: r2(avg) };
+  });
+  return {
+    items,
+    totals: {
+      units: r2(items.reduce((a, x) => a + x.total, 0)), value: r2(items.reduce((a, x) => a + x.value, 0)),
+      leftover_units: r2(items.reduce((a, x) => a + Math.max(0, x.leftover), 0)), leftover_value: r2(items.reduce((a, x) => a + x.leftover_value, 0)),
+    },
+  };
 }

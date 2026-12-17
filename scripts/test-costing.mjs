@@ -175,5 +175,41 @@ fail(await A.post('import/pack/run', { pack: { ...pack, id: 'test-pack-2', event
 log((await A.get('parties')).data.length === before + 3, 'nothing half-imported');
 await books('after pack');
 
+// 9. GST pieces: part of an order on a GST bill → GST stock vs without-GST stock, chosen at sale time
+const sun = must(await A.post('products', { sku: 'T-SUN', name: 'Test Sunscreen', selling_price: 599, gst_rate: 18 }), 'sunscreen product');
+const lip = must(await A.post('products', { sku: 'T-LIP', name: 'Test Lip', selling_price: 299, gst_rate: 18 }), 'lip product');
+let g = must(await A.post('purchase-orders', { order_type: 'manufacturing', party_id: mfr.id, approve_now: true, gst_applicable: true, gst_rate: 18,
+  items: [{ product_id: sun.id, product_name: 'Test Sunscreen', quantity: 100, unit_price: 120, gst_qty: 25 }, { product_id: lip.id, product_name: 'Test Lip', quantity: 200, unit_price: 85, gst_qty: 40 }] }), 'order with GST pieces');
+log(near(g.gst_taxable, 6400) && near(g.gst_amount, 1152) && near(g.total, 30152), `GST only on 25 + 40 pcs → taxable ${g.gst_taxable}, GST ${g.gst_amount}, total ${g.total}`);
+must(await A.post(`purchase-orders/${g.id}/status`, { status: 'dispatched' }), 'dispatched');
+g = (await A.get(`purchase-orders/${g.id}`)).data;
+must(await A.post('grns', { po_id: g.id, location_id: wh.id, receiving_date: '2026-10-10', items: g.items.map((i) => ({ po_item_id: i.id, product_id: i.product_id, dispatched_qty: 60, received_qty: 60 })) }), '60 of each received (GST pcs by default)');
+let prods = (await A.get('products')).data;
+let ps = prods.find((p) => p.id === sun.id), pl = prods.find((p) => p.id === lip.id);
+log(Number(ps.available) === 60 && Number(ps.available_gst) === 25, `sunscreen: ${ps.available_gst} with GST / ${ps.available - ps.available_gst} without`);
+log(Number(pl.available_gst) === 40, `lip: ${pl.available_gst} with GST / ${pl.available - pl.available_gst} without`);
+g = (await A.get(`purchase-orders/${g.id}`)).data;
+must(await A.post('grns', { po_id: g.id, location_id: wh.id, receiving_date: '2026-10-11', items: g.items.map((i) => ({ po_item_id: i.id, product_id: i.product_id, dispatched_qty: 10, received_qty: 10 })) }), 'next 10 each');
+prods = (await A.get('products')).data;
+log(Number(prods.find((p) => p.id === sun.id).available_gst) === 25, 'GST pieces not counted twice');
+const g3 = must(await A.post('grns', { po_id: g.id, location_id: wh.id, receiving_date: '2026-10-12', items: [{ po_item_id: g.items[1].id, product_id: lip.id, dispatched_qty: 20, received_qty: 20, gst_qty: 5 }] }), 'manual GST pcs on a receipt');
+prods = (await A.get('products')).data;
+log(Number(prods.find((p) => p.id === lip.id).available_gst) === 45, 'lip GST stock 45 after manual 5');
+const sg = must(await A.post('sales', { channel: 'offline', location_id: wh.id, stock_type: 'gst', items: [{ product_id: sun.id, qty: 20, unit_price: 599 }] }), 'sale from GST stock');
+prods = (await A.get('products')).data;
+log(Number(prods.find((p) => p.id === sun.id).available_gst) === 5, 'GST stock 25 → 5');
+const over = await A.post('sales', { channel: 'offline', location_id: wh.id, stock_type: 'gst', items: [{ product_id: sun.id, qty: 10, unit_price: 599 }] });
+log(!over.ok && /GST-billed/.test(over.error || ''), `not enough GST stock → ${over.error}`);
+must(await A.post('sales', { channel: 'offline', location_id: wh.id, stock_type: 'non_gst', items: [{ product_id: sun.id, qty: 30, unit_price: 599 }] }), 'sale from without-GST stock');
+prods = (await A.get('products')).data;
+ps = prods.find((p) => p.id === sun.id);
+log(Number(ps.available) === 20 && Number(ps.available_gst) === 5, `sunscreen left: ${ps.available_gst} with GST, ${ps.available - ps.available_gst} without`);
+must(await A.post(`sales/${sg.id}/edit`, { reason: 'qty fix', items: [{ product_id: sun.id, qty: 15, unit_price: 599 }] }), 'GST sale edited (keeps GST stock choice)');
+prods = (await A.get('products')).data;
+log(Number(prods.find((p) => p.id === sun.id).available_gst) === 10, 'edited sale took 15 from GST stock');
+const pk = (await A.get('stock/packaging')).data;
+const pkTube = pk.items.find((x) => x.id === tube.id);
+log(pkTube && pkTube.total >= 500 && pkTube.locations.length >= 1, `packaging report: tubes ${pkTube?.total}, leftover ${pkTube?.leftover}`);
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

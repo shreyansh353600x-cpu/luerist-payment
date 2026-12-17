@@ -47,7 +47,7 @@ export function SalesList() {
 }
 
 export function SaleForm({ id }: { id?: number } = {}) {
-  const { lookups, nav, can, query } = useApp();
+  const { lookups, nav, can, query, toast } = useApp();
   const { run, busy } = useAction();
   const biz = lookups?.business || {};
   const { data: old } = useApi<any>(id ? `sales/${id}` : null, [id]);
@@ -56,12 +56,19 @@ export function SaleForm({ id }: { id?: number } = {}) {
     const inclusive = old.items.every((i: any) => Math.abs(Number(i.qty) * Number(i.unit_price) - Number(i.discount) - Number(i.total)) < 0.05);
     setV({ channel: old.channel, order_date: old.order_date, location_id: old.location_id, customer_name: old.customer_name, customer_phone: old.customer_phone, customer_email: old.customer_email,
       customer_address: old.customer_address, customer_gstin: old.customer_gstin, place_of_supply: old.place_of_supply, source_order_id: old.source_order_id, shipping: old.shipping, notes: old.notes,
-      payment_method: old.payment_method, prices_include_tax: inclusive, payment: { received: false },
+      payment_method: old.payment_method, prices_include_tax: inclusive, payment: { received: false }, stock_type: old.stock_type || 'any',
       items: old.items.map((i: any) => ({ product_id: i.product_id, qty: Number(i.qty) - Number(i.returned_qty || 0), unit_price: i.unit_price, discount: i.discount })).filter((i: any) => i.qty > 0) });
   }, [old]);
   const [v, setV] = useState<any>({ channel: 'college_stall', order_date: today(), prices_include_tax: true, place_of_supply: biz.state || 'Delhi', items: [{ product_id: '', qty: 1, unit_price: '', discount: 0 }], payment: { received: true, method: 'UPI' }, location_id: query.get('location') || undefined });
   const products: any[] = (lookups?.products || []).filter((p: any) => p.status === 'active');
   const locs: any[] = (lookups?.locations || []).filter((l: any) => ['warehouse', 'stall', 'event'].includes(l.type));
+  const locId = v.location_id || locs.find((l) => l.type === 'warehouse')?.id;
+  const { data: here } = useApi<any[]>(locId ? `stock?location_id=${locId}` : null, [locId]);
+  const avail = (pid: any) => {
+    const rows = (here || []).filter((r) => String(r.product_id) === String(pid) && !r.expired);
+    const gst = rows.filter((r) => r.gst_billed).reduce((a, r) => a + Number(r.qty), 0);
+    return { gst, plain: rows.filter((r) => !r.gst_billed).reduce((a, r) => a + Number(r.qty), 0) };
+  };
   const setItem = (i: number, p: any) => setV({ ...v, items: v.items.map((x: any, j: number) => (j === i ? { ...x, ...p } : x)) });
   const lines = v.items.map((it: any) => {
     const p = products.find((x) => String(x.id) === String(it.product_id));
@@ -77,6 +84,7 @@ export function SaleForm({ id }: { id?: number } = {}) {
   const tax = r2(lines.reduce((s: number, l: any) => s + l.tax, 0));
   const total = r2(taxable + tax + Number(v.shipping || 0));
   const save = async () => {
+    if (!v.stock_type) { toast('Choose which stock this sale comes from: GST bill stock, without-GST stock, or any', true); return; }
     const body = { ...v, items: v.items.filter((i: any) => i.product_id), payment: !id && v.payment.received ? { ...v.payment, amount: v.payment.amount || total } : undefined };
     const r: any = await run(() => (id ? post(`sales/${id}/edit`, body) : post('sales', body)), id ? 'Sale corrected — invoice number kept' : 'Sale recorded');
     if (r) nav(`/sales/${r.id}`);
@@ -95,6 +103,7 @@ export function SaleForm({ id }: { id?: number } = {}) {
             <div className="form three">
               <Field label="Sales channel"><Select value={v.channel} onChange={(x) => setV({ ...v, channel: x })} allowEmpty={false} options={CHANNELS} /></Field>
               <Field label="Sell from (stock location)" req><Select value={v.location_id} onChange={(x) => setV({ ...v, location_id: x })} options={locs.map((l) => [l.id, l.name])} placeholder="Main Warehouse" /></Field>
+              <Field label="Which stock?" req hint="Stock bought on a GST bill vs without GST"><Seg opts={[['gst', 'GST bill'], ['non_gst', 'Without GST'], ['any', 'Any']]} on={v.stock_type || ''} set={(x) => setV({ ...v, stock_type: x })} /></Field>
               <Field label="Date"><input type="date" value={v.order_date} onChange={(e) => setV({ ...v, order_date: e.target.value })} /></Field>
               <Field label="Customer name"><input value={v.customer_name || ''} onChange={(e) => setV({ ...v, customer_name: e.target.value })} placeholder="Walk-in customer" /></Field>
               <Field label="Phone" hint="Repeat customers are matched by phone"><input value={v.customer_phone || ''} onChange={(e) => setV({ ...v, customer_phone: e.target.value })} /></Field>
@@ -117,7 +126,8 @@ export function SaleForm({ id }: { id?: number } = {}) {
                   <tr key={i}>
                     <td><select value={it.product_id} onChange={(e) => { const p = products.find((x) => String(x.id) === e.target.value); setItem(i, { product_id: e.target.value, unit_price: p ? p.selling_price || p.mrp : '' }); }}>
                       <option value="">Choose…</option>{products.map((p) => <option key={p.id} value={p.id}>{p.name}{p.shade ? ' – ' + p.shade : ''} · {p.sku}</option>)}</select>
-                      {lines[i].over && <div className="small neg">Discount {lines[i].pct.toFixed(1)}% exceeds allowed {lines[i].p.max_discount}%</div>}</td>
+                      {lines[i].over && <div className="small neg">Discount {lines[i].pct.toFixed(1)}% exceeds allowed {lines[i].p.max_discount}%</div>}
+                      {it.product_id && (() => { const a = avail(it.product_id); const pick = v.stock_type === 'gst' ? a.gst : v.stock_type === 'non_gst' ? a.plain : a.gst + a.plain; return <div className={`small ${Number(it.qty) > pick ? 'neg' : 'muted'}`}>Here: {qty(a.gst)} with GST · {qty(a.plain)} without GST{Number(it.qty) > pick ? ' — not enough in the chosen stock' : ''}</div>; })()}</td>
                     <td><input type="number" value={it.qty} onChange={(e) => setItem(i, { qty: e.target.value })} /></td>
                     <td><input type="number" value={it.unit_price} onChange={(e) => setItem(i, { unit_price: e.target.value })} /></td>
                     <td><input type="number" value={it.discount} onChange={(e) => setItem(i, { discount: e.target.value })} /></td>
@@ -172,7 +182,7 @@ export function SaleDetail({ id }: { id: number }) {
   const retValue = ret ? r2(ret.items.reduce((t: number, x: any) => { const it = s.items.find((i: any) => i.id === x.sales_item_id); return t + (it ? (Number(it.total) / Number(it.qty)) * Number(x.qty || 0) : 0); }, 0)) : 0;
   return (
     <div>
-      <PageHead title={s.invoice_no} crumbs={[['Sales', '/sales'], [s.invoice_no]]} sub={`${title(s.channel)} · ${fdate(s.order_date)} · ${s.location_name}`}>
+      <PageHead title={s.invoice_no} crumbs={[['Sales', '/sales'], [s.invoice_no]]} sub={`${title(s.channel)} · ${fdate(s.order_date)} · ${s.location_name}${s.stock_type === 'gst' ? ' · from GST bill stock' : s.stock_type === 'non_gst' ? ' · from without-GST stock' : ''}`}>
         <Badge s={s.status} /><Badge s={s.payment_status} />
         <DocLinks type="sales-invoice" id={s.id} label="Invoice PDF" />
         {s.status !== 'cancelled' && s.balance > 0.5 && can('sales', 'edit') && <button className="btn primary" onClick={() => setPay({ amount: s.balance, pay_date: today() })}>Receive payment</button>}
