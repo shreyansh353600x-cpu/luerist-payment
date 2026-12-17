@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { q, one, bad, sharedTx, Q } from '../db';
 import { Ctx, audit } from '../auth';
 import { r2 } from '../util';
@@ -55,12 +56,23 @@ async function existingCounts(c?: Q) {
   );
 }
 
+/** Short fingerprint of the prepared data (no content), to confirm a deployment carries the intended pack. */
+export function packFingerprint() {
+  const raw = process.env.DATA_PACK;
+  if (!raw) return null;
+  let valid = true;
+  try { readEnvPack(); } catch { valid = false; }
+  return { id: createHash('sha256').update(raw.trim()).digest('hex').slice(0, 10), valid };
+}
+
 export async function packStatus(ctx: Ctx) {
   if (!ctx.user.is_super_admin) throw bad('Only the Super Admin can import data');
-  const pack = readEnvPack();
+  let pack: Pack | null = null;
+  let error: string | null = null;
+  try { pack = readEnvPack(); } catch (e: any) { error = e.message; }
   const log = await importLog();
   return {
-    available: !!pack,
+    available: !!pack, error,
     pack: pack ? { id: pack.id, title: pack.title, note: pack.note || null, counts: countPack(pack) } : null,
     already_imported: pack ? log.find((x) => x.pack === pack.id) || null : null,
     existing: await existingCounts(),

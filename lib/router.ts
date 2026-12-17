@@ -388,7 +388,7 @@ export async function handle(req: NextRequest, path: string[]) {
       if (!dbConfigured()) return json({ ok: true, data: { db: false } });
       const st = await migrationStatus();
       const users = st.applied ? await one<any>(`select count(*) as n from users`) : { n: 0 };
-      return json({ ok: true, data: { db: true, migrations_pending: st.pending, has_users: Number(users.n) > 0, needs_key: !!process.env.SETUP_KEY } });
+      return json({ ok: true, data: { db: true, migrations_pending: st.pending, has_users: Number(users.n) > 0, needs_key: !!process.env.SETUP_KEY, pack: PK.packFingerprint() } });
     }
     if (p === 'setup' && method === 'POST') {
       if (process.env.SETUP_KEY && body.setup_key !== process.env.SETUP_KEY) throw new HttpError(403, 'Invalid setup key');

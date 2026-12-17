@@ -377,6 +377,7 @@ function PackImport() {
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>
       <h3>Prepared data</h3>
+      {st.error && !pack && <div className="warn-box">{st.error}. You can still choose the data pack file below.</div>}
       {!info ? (
         <p className="small muted">No prepared data is waiting. If you have a LUÉRIST data pack (.json), choose it here: <input type="file" accept=".json,application/json" onChange={(e) => upload(e.target.files?.[0] || null)} /></p>
       ) : (
