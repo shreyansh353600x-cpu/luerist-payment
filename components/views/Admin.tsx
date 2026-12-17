@@ -181,8 +181,8 @@ export function Settings() {
   return (
     <div>
       <PageHead title="Settings" />
-      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration'], ...(me.user.is_super_admin ? [['import', 'Import from old app'] as [string, string], ['reset', 'Reset data'] as [string, string]] : [])]} on={tab} set={setTab} />
-      {tab === 'import' && <Importer />}
+      <Tabs tabs={[['business', 'Business & billing'], ['approvals', 'Approval rules'], ['categories', 'Expense categories'], ['alerts', 'Notifications'], ['security', 'Security'], ['integration', 'Website integration'], ...(me.user.is_super_admin ? [['import', 'Import data'] as [string, string], ['reset', 'Reset data'] as [string, string]] : [])]} on={tab} set={setTab} />
+      {tab === 'import' && <><PackImport /><Importer /></>}
       {tab === 'reset' && <ResetData />}
       {tab === 'business' && (
         <div className="card card-pad">
@@ -356,6 +356,65 @@ export function Profile() {
 
 
 // ───────────────────────── Excel import (old LUÉRIST web app) ─────────────────────────
+function PackImport() {
+  const { reloadLookups, toast, nav } = useApp();
+  const { data: st, reload } = useApi<any>('import/pack');
+  const { run, busy } = useAction();
+  const [pack, setPack] = useState<any>(null);
+  const [pv, setPv] = useState<any>(null);
+  const [done, setDone] = useState<any>(null);
+  const [agree, setAgree] = useState(false);
+  if (!st) return <Loading />;
+  const info = pack ? { title: pack.title, note: pack.note, id: pack.id } : st.pack;
+  const body = pack ? { pack } : {};
+  const ex = st.existing || {};
+  const hasData = Number(ex.contacts) + Number(ex.orders) + Number(ex.payments) + Number(ex.funding) > 0;
+  const R = (done || pv)?.result;
+  const upload = async (f: File | null) => {
+    if (!f) return;
+    try { const j = JSON.parse(await f.text()); if (!j.id || !j.title) throw new Error('Not a data pack'); setPack(j); setPv(null); setDone(null); } catch (e: any) { toast(`Could not read the file: ${e.message}`, true); }
+  };
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3>Prepared data</h3>
+      {!info ? (
+        <p className="small muted">No prepared data is waiting. If you have a LUÉRIST data pack (.json), choose it here: <input type="file" accept=".json,application/json" onChange={(e) => upload(e.target.files?.[0] || null)} /></p>
+      ) : (
+        <>
+          <div className="row between"><div><b>{info.title}</b>{info.note && <div className="small muted">{info.note}</div>}</div>{st.pack?.counts && !pack && <div className="small muted">{Object.entries(st.pack.counts).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${n} ${title(k)}`).join(' · ')}</div>}</div>
+          {st.already_imported && !pack && <div className="warn-box mt">This data was already imported on {fdate(String(st.already_imported.at).slice(0, 10))} by {st.already_imported.by}.</div>}
+          {hasData && !done && <div className="warn-box mt">Your ERP already has {ex.contacts} contact(s), {ex.orders} order(s), {ex.payments} payment(s) and {ex.funding} funding record(s). Importing adds to them — contacts with the same phone / name and products with the same SKU are reused. To start clean, use <b>Reset data</b> first.</div>}
+          {!done && (
+            <div className="row mt">
+              <button className="btn" disabled={busy} onClick={async () => { setAgree(false); const r = await run(() => post('import/pack/preview', body)); if (r) setPv(r); }}>{pv ? 'Preview again' : 'Preview'}</button>
+              {pv && <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> I checked the preview</label>}
+              {pv && <button className="btn primary" disabled={busy || !agree || (st.already_imported && !pack)} onClick={async () => { const r = await run(() => post('import/pack/run', body), 'Data imported'); if (r) { setDone(r); setPv(null); reloadLookups(); reload(); } }}>Import now</button>}
+            </div>
+          )}
+          {done && <div className="info-box mt"><b>Imported.</b> {done.log.length} steps done. <a href="/purchase-orders" onClick={(e) => { e.preventDefault(); nav('/purchase-orders'); }}>Open orders</a> · <a href="/inventory" onClick={(e) => { e.preventDefault(); nav('/inventory'); }}>Inventory</a> · <a href="/contacts" onClick={(e) => { e.preventDefault(); nav('/contacts'); }}>Contacts</a></div>}
+          {R && (
+            <div className="stack mt">
+              {pv && <div className="small muted">Preview only — nothing is saved until you press Import now.</div>}
+              <div className="grid g3">
+                {R.money.map((m: any) => <Stat key={m.name} label={m.name} value={inr(m.balance)} />)}
+                {R.owed.map((o: any) => <Stat key={o.name + o.account} label={`Owed to ${o.name}`} value={inr(o.amount)} sub={o.account} />)}
+                <Stat label="GST input credit" value={inr(R.gst_input)} sub="Paid on bills — claimable" />
+              </div>
+              <div className="card"><div className="card-head"><h3>Orders</h3></div>
+                <Table search={false} rows={R.orders} cols={[{ k: 'code', label: 'Order' }, { k: 'party', label: 'With' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'paid', label: 'Paid', money: true, sum: true }, { k: 'pending', label: 'Pending', money: true, sum: true }]} />
+              </div>
+              <div className="card"><div className="card-head"><h3>Stock after import</h3><span className="small muted">Value {inr(R.stock_value)} {R.balanced ? '· books balanced ✓' : '· books NOT balanced'}</span></div>
+                <Table search={false} rows={R.stock} cols={[{ k: 'location', label: 'Where' }, { k: 'name', label: 'Item', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` }, { k: 'qty', label: 'Qty', num: true, sum: true }, { k: 'unit_cost', label: 'Cost / unit', money: true }, { k: 'value', label: 'Value', money: true, sum: true }]} />
+              </div>
+              <details><summary className="small">All {(done || pv).log.length} steps</summary><ol className="small">{(done || pv).log.map((l: string, i: number) => <li key={i}>{l}</li>)}</ol></details>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Importer() {
   const { reloadLookups, toast, nav, lookups } = useApp();
   const { data: defaults } = useApi<any>('import/defaults');

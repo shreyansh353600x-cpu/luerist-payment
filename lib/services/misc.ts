@@ -1,5 +1,6 @@
 // Wallet holders, portal views, notifications, journals, exports and the website integration.
 import { q, one, tx, bad, notFound, forbidden, HttpError } from '../db';
+import { partyMaterials } from './costing';
 import { Ctx, audit, need, can, sha256 } from '../auth';
 import { r2, money, today } from '../util';
 import { post, reverse, balance, partyPayable, entryWithLines, moneyAccount } from '../ledger';
@@ -75,6 +76,8 @@ export async function portalSummary(ctx: Ctx) {
     const paid = r2(payments.reduce((s, p) => s + (p.direction === 'out' ? 1 : -1) * Number(p.amount), 0));
     out.orders = orders;
     out.payments = payments;
+    const mats = await partyMaterials(null, pid);
+    if (mats.sites.length || mats.items.length) out.materials = mats;
     out.totals = { order_value: totalValue, received: paid, pending: r2(totalValue - paid), active_orders: orders.filter((o) => !['completed', 'cancelled', 'delivered'].includes(o.status)).length };
   }
   if (party.categories.includes('wallet_holder')) {

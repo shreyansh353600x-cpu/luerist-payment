@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { useApi, useApp, useAction, useAsk, post, patch, get, PageHead, Table, Badge, Drawer, KV, inr, inr0, fdate, fdt, title, Field, Select, YesNo, PartyPicker, FileField, Files, Loading, Stat, today, r2, qty, DocLinks, Seg, qs, ErrorBox, Modal, AddressInput, SuperActions, useSuperDelete } from '../ui';
 import { PaymentForm } from './Finance';
 import { ExpenseForm } from './Expenses';
+import { ComponentsNote, OrderCharges, MaterialsCard } from './Portal';
 
 const MATERIALS = ['Product Formula', 'Raw Materials', 'Active Ingredients', 'Preservatives', 'Fragrance', 'Containers', 'Bottles', 'Tubes', 'Pumps', 'Caps', 'Applicators', 'Inner Seals', 'Labels', 'Sticker Labels', 'Screen Printing', 'Digital Printing', 'UV Printing', 'Heat Transfer Printing', 'Shrink Sleeves', 'Monocartons', 'Outer Cartons', 'Master Cartons', 'Packaging Inserts', 'Sealing', 'Product Filling', 'Batch Coding', 'Packaging', 'Transportation'];
 const PROVIDERS: [string, string][] = [['manufacturer', 'Manufacturer'], ['luerist', 'LUÉRIST'], ['third_party', 'Third-party supplier'], ['not_required', 'Not required']];
@@ -46,7 +47,7 @@ export function POList() {
   );
 }
 
-function blankItem() { return { product_id: '', product_name: '', shade: '', variant: '', size: '', unit: 'pcs', moq: '', quantity: '', unit_price: '', cost_parts: {}, open: false }; }
+function blankItem() { return { product_id: '', product_name: '', shade: '', variant: '', size: '', unit: 'pcs', moq: '', quantity: '', unit_price: '', cost_parts: {}, components: [], open: false, mats: false }; }
 
 export function POForm({ id }: { id?: number }) {
   const { lookups, nav, query, can, reloadLookups } = useApp();
@@ -56,7 +57,7 @@ export function POForm({ id }: { id?: number }) {
   const [v, setV] = useState<any>(null);
   useEffect(() => {
     if (editing && existing) {
-      setV({ ...existing, items: existing.items.map((i: any) => ({ ...i, open: false })), extra_charges: existing.extra_charges || [] });
+      setV({ ...existing, items: existing.items.map((i: any) => ({ ...i, open: false, mats: false, components: (i.components || []).map((c: any) => ({ product_id: c.product_id, qty: c.qty })) })), extra_charges: existing.extra_charges || [], gst_part: existing.gst_taxable !== null && existing.gst_taxable !== undefined });
     } else if (!editing && !v) {
       const type = query.get('type') === 'supply' ? 'supply' : 'manufacturing';
       setV({ order_type: type, party_id: query.get('party') || '', order_date: today(), items: [blankItem()], extra_charges: [], gst_applicable: true, gst_rate: 18, shipping_charges: '', transport_responsibility: 'manufacturer',
@@ -71,12 +72,13 @@ export function POForm({ id }: { id?: number }) {
   const itemsTotal = r2(v.items.reduce((s: number, i: any) => s + Number(i.quantity || 0) * Number(i.unit_price || 0), 0));
   const extras = r2(v.extra_charges.reduce((s: number, x: any) => s + Number(x.amount || 0), 0));
   const subtotal = r2(itemsTotal + extras + Number(v.shipping_charges || 0));
-  const gst = v.gst_applicable ? r2((subtotal * Number(v.gst_rate || 0)) / 100) : 0;
+  const taxable = v.gst_applicable && v.gst_part && v.gst_taxable !== '' && v.gst_taxable !== null && v.gst_taxable !== undefined ? Math.min(subtotal, Number(v.gst_taxable)) : subtotal;
+  const gst = v.gst_applicable ? r2((taxable * Number(v.gst_rate || 0)) / 100) : 0;
   const total = r2(subtotal + gst);
   const party = (lookups?.parties || []).find((p: any) => String(p.id) === String(v.party_id));
   const lockedEdit = editing && !['draft', 'rejected'].includes(v.status);
   const save = async (extra: any) => {
-    const body = { ...v, ...extra, items: v.items.filter((i: any) => i.product_name || i.product_id) };
+    const body = { ...v, ...extra, gst_taxable: v.gst_applicable && v.gst_part && v.gst_taxable !== '' ? v.gst_taxable : null, items: v.items.filter((i: any) => i.product_name || i.product_id) };
     const msg = lockedEdit ? (extra.approve_now ? 'Changes saved and approved' : 'Changes saved — sent for re-approval') : extra.save_as_draft ? 'Draft saved' : extra.approve_now ? 'Order created and approved' : 'Order submitted for approval';
     const r: any = await run(() => (editing ? patch(`purchase-orders/${id}`, { ...body, submit: !extra.save_as_draft }) : post('purchase-orders', body)), msg);
     if (r) nav(`/purchase-orders/${r.id}`);
@@ -145,9 +147,30 @@ export function POForm({ id }: { id?: number }) {
                         <td className="right" style={{ paddingTop: 12, fontWeight: 600 }}>{inr(Number(it.quantity || 0) * Number(it.unit_price || 0))}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>
                           {mfg && <button className="btn sm ghost" title="Cost breakdown" onClick={() => setItem(i, { open: !it.open })}>₹≡</button>}
+                          {mfg && <button className={`btn sm ghost${(it.components || []).length ? ' active' : ''}`} title="Materials LUÉRIST supplies (containers, tubes…)" onClick={() => setItem(i, { mats: !it.mats })}>📦{(it.components || []).length ? ` ${(it.components || []).length}` : ''}</button>}
                           <button className="btn sm ghost" onClick={() => setV({ ...v, items: v.items.filter((_: any, j: number) => j !== i) })}>✕</button>
                         </td>
                       </tr>
+                      {it.mats && (
+                        <tr><td colSpan={9}>
+                          <div className="fieldset" style={{ margin: '4px 0 10px' }}>
+                            <div className="legend">Materials LUÉRIST sends for each unit · {it.product_name}{it.shade ? ' – ' + it.shade : ''}</div>
+                            <div className="small muted" style={{ marginBottom: 6 }}>E.g. 1 container per lip gloss. When the finished goods arrive, these are deducted from the manufacturer’s location and their cost is added to the product’s cost.</div>
+                            {(it.components || []).map((c: any, k: number) => (
+                              <div key={k} className="row" style={{ marginBottom: 6 }}>
+                                <select className="input" style={{ flex: 3 }} value={c.product_id || ''} onChange={(e) => setItem(i, { components: it.components.map((x: any, j: number) => (j === k ? { ...x, product_id: e.target.value } : x)) })}>
+                                  <option value="">Choose material…</option>
+                                  {products.map((p) => <option key={p.id} value={p.id}>{p.name}{p.shade ? ' – ' + p.shade : ''} ({p.sku})</option>)}
+                                </select>
+                                <input className="input" style={{ width: 110 }} type="number" value={c.qty ?? ''} placeholder="Per unit" onChange={(e) => setItem(i, { components: it.components.map((x: any, j: number) => (j === k ? { ...x, qty: e.target.value } : x)) })} />
+                                <span className="small muted">per unit{Number(it.quantity) > 0 && Number(c.qty) > 0 ? ` · ${qty(Number(it.quantity) * Number(c.qty))} for this line` : ''}</span>
+                                <button className="btn sm ghost" onClick={() => setItem(i, { components: it.components.filter((_: any, j: number) => j !== k) })}>✕</button>
+                              </div>
+                            ))}
+                            <button className="btn sm" onClick={() => setItem(i, { components: [...(it.components || []), { product_id: '', qty: 1 }] })}>+ Add material</button>
+                          </div>
+                        </td></tr>
+                      )}
                       {it.open && (
                         <tr><td colSpan={9}>
                           <div className="fieldset" style={{ margin: '4px 0 10px' }}>
@@ -203,6 +226,8 @@ export function POForm({ id }: { id?: number }) {
               <Field label="Shipping charged by party"><input type="number" value={v.shipping_charges ?? ''} onChange={s('shipping_charges')} /></Field>
               <Field label="GST applicable?"><YesNo value={!!v.gst_applicable} onChange={(x) => setV({ ...v, gst_applicable: x })} /></Field>
               {v.gst_applicable && <Field label="GST rate"><Select value={String(v.gst_rate)} onChange={s('gst_rate')} allowEmpty={false} options={[['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>}
+              {v.gst_applicable && <Field label="GST on"><Seg opts={[['all', 'Whole order'], ['part', 'Only part']]} on={v.gst_part ? 'part' : 'all'} set={(x) => setV({ ...v, gst_part: x === 'part' })} /></Field>}
+              {v.gst_applicable && v.gst_part && <Field label="Amount with GST bill (₹)" hint="The rest is without GST"><input type="number" value={v.gst_taxable ?? ''} onChange={s('gst_taxable')} /></Field>}
             </div>
           </div>
           <div className="card card-pad">
@@ -215,7 +240,7 @@ export function POForm({ id }: { id?: number }) {
               <Field label="Supporting document" full><FileField value={v.documents?.[0]} onChange={(fid) => setV({ ...v, documents: fid ? [fid] : [] })} module="purchase_orders" /></Field>
             </div>
             <div className="mt" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-              {[['Items', itemsTotal], ['Additional charges', extras], ['Shipping', Number(v.shipping_charges || 0)], ['Subtotal', subtotal], [v.gst_applicable ? `GST @ ${v.gst_rate}%` : 'GST (not applicable)', gst]].map(([l, x]: any) => <div key={l} className="row between small"><span className="muted">{l}</span><span>{inr(x)}</span></div>)}
+              {[['Items', itemsTotal], ['Additional charges', extras], ['Shipping', Number(v.shipping_charges || 0)], ['Subtotal', subtotal], [v.gst_applicable ? `GST @ ${v.gst_rate}%${v.gst_part ? ` on ${inr(taxable)}` : ''}` : 'GST (not applicable)', gst]].map(([l, x]: any) => <div key={l} className="row between small"><span className="muted">{l}</span><span>{inr(x)}</span></div>)}
               <div className="row between mt"><b>Order total</b><b style={{ fontSize: 20, color: 'var(--brand)' }}>{inr(total)}</b></div>
               {Number(v.advance_amount) > 0 && <div className="row between small"><span className="muted">Remaining after advance</span><span>{inr(total - Number(v.advance_amount))}</span></div>}
             </div>
@@ -284,10 +309,11 @@ export function PODetail({ id }: { id: number }) {
         <div className="card span2">
           <div className="card-head"><h3>Items</h3>{locked && <span className="small muted">{Number(po.revision) > 1 ? `Revision ${po.revision} · ` : ''}Changes after approval need re-approval</span>}</div>
           <Table search={false} rows={po.items} foot cols={[
-            { k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">{[i.sku, i.variant, i.size].filter(Boolean).join(' · ')}</div></div> },
+            { k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade && ` – ${i.shade}`}<div className="small muted">{[i.sku, i.variant, i.size].filter(Boolean).join(' · ')}</div><ComponentsNote item={i} /></div> },
             { k: 'moq', label: 'MOQ', num: true }, { k: 'quantity', label: 'Ordered', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true },
             { k: 'received_qty', label: 'Received', num: true, sum: true }, { k: 'accepted_qty', label: 'Accepted', num: true, sum: true }, { k: 'damaged_qty', label: 'Damaged', num: true, sum: true },
           ]} />
+          <OrderCharges po={po} />
           {locked && (can('purchase_orders', 'edit')) && !['completed', 'cancelled'].includes(po.status) && (
             <div style={{ padding: '10px 14px' }} className="row"><button className="btn sm primary" onClick={() => nav(`/purchase-orders/${id}/edit`)}>Edit order (goes for re-approval)</button><button className="btn sm" onClick={() => setCr({ reason: '', items: po.items.map((i: any) => ({ id: i.id, quantity: i.quantity, unit_price: i.unit_price, name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` })) })}>Request change (price / qty / dates)</button></div>
           )}
@@ -335,12 +361,18 @@ export function PODetail({ id }: { id: number }) {
           {po.grns.length ? po.grns.map((g: any) => <div key={g.id} className="row between small" style={{ padding: '5px 0' }}><span className="mono">{g.code}</span><span className="row" style={{ gap: 6 }}>{fdate(g.receiving_date)} · {g.location_name} <Badge s={g.status} /> <a href={`/api/pdf/grn/${g.id}`} target="_blank" rel="noreferrer">PDF</a>
             {g.status !== 'reversed' && <SuperActions small onEdit={async () => { try { setGrnEdit(await get(`grns/${g.id}`)); } catch (e: any) { toast(e.message, true); } }} onDelete={async () => { if (await del(`grns/${g.id}`, g.code, 'The received stock is removed and the goods-received entry is reversed.')) reload(); }} />}</span></div>) : <div className="small muted">Nothing received yet</div>}
           <div className="section-title">Vendor bills</div>
-          {po.bills.length ? po.bills.map((b: any) => <div key={b.id} className="row between small" style={{ padding: '5px 0' }}><span>{b.bill_no} · {fdate(b.bill_date)}</span><span className="row" style={{ gap: 6 }}>{inr(b.total)} <Badge s={b.status} />
+          {po.bills.length ? po.bills.map((b: any) => <div key={b.id} className="row between small" style={{ padding: '5px 0' }}><span>{b.bill_no} · {fdate(b.bill_date)}{b.cost_added > 0 && <span className="muted"> · {inr0(b.cost_added)} added to stock cost</span>}{b.cost_waiting > 0 && <span className="muted"> · {inr0(b.cost_waiting)} waits for goods</span>}</span><span className="row" style={{ gap: 6 }}>{inr(b.total)} <Badge s={b.status} />
             {b.status === 'posted' && <SuperActions small onEdit={() => setBillEdit(b)} onDelete={async () => { if (await del(`purchase-bills/${b.id}`, `bill ${b.bill_no}`)) reload(); }} />}</span></div>) : <div className="small muted">No bill recorded</div>}
           <div className="section-title">Linked transport & expenses</div>
           {po.expenses.length ? po.expenses.map((e: any) => <div key={e.id} className="row between small" style={{ padding: '5px 0', cursor: 'pointer' }} onClick={() => nav(`/${e.category === 'Transport' ? 'transport' : 'expenses'}?open=${e.id}`)}><span>{e.code} · {e.title}</span><span>{inr(e.total)} <Badge s={e.payment_status} /></span></div>) : <div className="small muted">None</div>}
         </div>
       </div>
+      {po.materials_status && (
+        <>
+          <MaterialsCard m={po.materials_status} title={`Our materials at ${po.party_name} for this order`} />
+          {!po.materials_status.sites.length && <div className="warn-box mt">No stock location is linked to {po.party_name}. Add one under Inventory → Locations (type “At manufacturer”, belongs to {po.party_name}) and transfer the containers you sent there — then receipts deduct them automatically.</div>}
+        </>
+      )}
       {po.change_requests.length > 0 && (
         <div className="card mt"><div className="card-head"><h3>Change requests</h3></div>
           <Table search={false} rows={po.change_requests} cols={[{ k: 'created_at', label: 'Date', render: (r) => fdt(r.created_at) }, { k: 'requested_by_name', label: 'By' }, { k: 'reason', label: 'Reason' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }]} />
@@ -387,7 +419,7 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
       <div className="form three">
         <Field label="Received on" req><input type="date" value={v.receiving_date} onChange={(e) => setV({ ...v, receiving_date: e.target.value })} /></Field>
         <Field label="Dispatched on"><input type="date" value={v.dispatch_date || ''} onChange={(e) => setV({ ...v, dispatch_date: e.target.value })} /></Field>
-        <Field label="Receiving location" req><Select value={v.location_id} onChange={(x) => setV({ ...v, location_id: x })} options={(lookups?.locations || []).filter((l: any) => ['warehouse', 'stall', 'event', 'manufacturer'].includes(l.type)).map((l: any) => [l.id, l.name])} /></Field>
+        <Field label="Receiving location" req><Select value={v.location_id} onChange={(x) => setV({ ...v, location_id: x })} options={(lookups?.locations || []).filter((l: any) => !['damaged', 'returns', 'reserved'].includes(l.type)).map((l: any) => [l.id, l.name])} /></Field>
         <Field label="Received by"><input value={v.received_by || ''} onChange={(e) => setV({ ...v, received_by: e.target.value })} /></Field>
         <Field label="Transport details"><input value={v.transport_details || ''} onChange={(e) => setV({ ...v, transport_details: e.target.value })} /></Field>
         <Field label="Delivery challan"><FileField value={v.challan_file_id} onChange={(fid) => setV({ ...v, challan_file_id: fid })} module="grn" /></Field>
@@ -428,6 +460,20 @@ export function GRNForm({ po, onClose, onDone, edit }: { po: any; onClose: () =>
         <span className={totals.d - totals.r > 0 ? 'neg' : ''}>Shortage <b>{qty(Math.max(0, totals.d - totals.r))}</b></span>
       </div>
       <div className="info-box mt">Only accepted quantity becomes sellable stock. Damaged units go to the Damaged Stock Area; shortages are flagged on the order.</div>
+      {po.order_type === 'manufacturing' && po.items.some((i: any) => (i.components || []).length) && (
+        <div className={v.skip_materials ? 'warn-box mt' : 'info-box mt'}>
+          <b>Our materials used:</b>{' '}
+          {(() => {
+            const need: Record<string, number> = {};
+            for (const it of v.items) {
+              const pi = po.items.find((x: any) => x.id === it.po_item_id);
+              for (const c of pi?.components || []) { const k = `${c.name}${c.shade ? ' – ' + c.shade : ''}`; need[k] = (need[k] || 0) + Number(it.dispatched_qty || it.received_qty || 0) * Number(c.qty); }
+            }
+            return Object.entries(need).filter(([, n]) => n > 0).map(([k, n]) => `${qty(n)} × ${k}`).join(', ') || 'none';
+          })()}{' '}— deducted from {po.party_name}’s location and added to the product cost.
+          <label className="row mt" style={{ gap: 6 }}><input type="checkbox" checked={!!v.skip_materials} onChange={(e) => setV({ ...v, skip_materials: e.target.checked })} /> Don’t deduct our materials for this receipt</label>
+        </div>
+      )}
       <Field label="Notes" full><textarea value={v.notes || ''} onChange={(e) => setV({ ...v, notes: e.target.value })} /></Field>
       {newProd && <ProductQuick name={newProd.name} onClose={() => setNewProd(null)} onDone={(p: any) => { reloadLookups(); set(newProd.i, { product_id: p.id }); setNewProd(null); }} />}
     </Drawer>
@@ -454,7 +500,9 @@ function ProductQuick({ name, onClose, onDone }: any) {
 export function BillForm({ po, onClose, onDone, edit }: { po?: any; onClose: () => void; onDone: () => void; edit?: any }) {
   const { run, busy } = useAction();
   const accepted = po ? r2(po.items.reduce((s: number, i: any) => s + Number(i.accepted_qty) * Number(i.unit_price), 0)) : 0;
-  const [v, setV] = useState<any>(edit ? { bill_no: edit.bill_no, bill_date: edit.bill_date, goods_value: edit.goods_value, other_charges: edit.other_charges, gst_amount: edit.gst_amount, file_id: edit.file_id, notes: edit.notes, party_id: edit.party_id, po_id: edit.po_id }
+  const { lookups } = useApp();
+  const products: any[] = lookups?.products || [];
+  const [v, setV] = useState<any>(edit ? { bill_no: edit.bill_no, bill_date: edit.bill_date, goods_value: edit.goods_value, other_charges: edit.other_charges, gst_amount: edit.gst_amount, file_id: edit.file_id, notes: edit.notes, party_id: edit.party_id, po_id: edit.po_id, cost_targets: edit.cost_targets || [] }
     : { po_id: po?.id, party_id: po?.party_id, bill_date: today(), goods_value: accepted || '', gst_amount: po?.gst_applicable ? r2((accepted * Number(po.gst_rate)) / 100) : '' });
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   return (
@@ -465,9 +513,33 @@ export function BillForm({ po, onClose, onDone, edit }: { po?: any; onClose: () 
         <Field label="Vendor invoice number" req><input value={v.bill_no || ''} onChange={s('bill_no')} /></Field>
         <Field label="Invoice date" req><input type="date" value={v.bill_date} onChange={s('bill_date')} /></Field>
         <Field label="Goods value (taxable)" hint={po ? `Accepted goods at order rates: ${inr(accepted)}` : undefined}><input type="number" value={v.goods_value} onChange={s('goods_value')} /></Field>
-        <Field label="Other charges (freight, packing)"><input type="number" value={v.other_charges || ''} onChange={s('other_charges')} /></Field>
+        <Field label="Other charges (freight, printing, packing)" hint="Added to the cost of the stock"><input type="number" value={v.other_charges || ''} onChange={s('other_charges')} /></Field>
         <Field label="GST on invoice"><input type="number" value={v.gst_amount} onChange={s('gst_amount')} /></Field>
         <Field label="Total"><input readOnly value={inr(Number(v.goods_value || 0) + Number(v.other_charges || 0) + Number(v.gst_amount || 0))} /></Field>
+        {Number(v.other_charges) > 0 && (
+          <div className="fieldset full">
+            <div className="legend">Add the other charges to the cost of</div>
+            <Seg opts={[['order', po ? 'Goods on this order' : 'Choose products'], ['products', 'Specific products']]} on={(v.cost_targets || []).length || !po ? 'products' : 'order'} set={(x) => setV({ ...v, cost_targets: x === 'products' ? [{ product_id: '', amount: v.other_charges }] : [] })} />
+            {((v.cost_targets || []).length > 0 || !po) && (
+              <div className="mt">
+                <div className="small muted" style={{ marginBottom: 6 }}>E.g. a printer’s bill for containers bought from another supplier: pick the containers and the amount for each.</div>
+                {(v.cost_targets || []).map((t: any, k: number) => (
+                  <div key={k} className="row" style={{ marginBottom: 6 }}>
+                    <select className="input" style={{ flex: 3 }} value={t.product_id || ''} onChange={(e) => setV({ ...v, cost_targets: v.cost_targets.map((x: any, j: number) => (j === k ? { ...x, product_id: e.target.value } : x)) })}>
+                      <option value="">Choose product…</option>
+                      {products.map((p) => <option key={p.id} value={p.id}>{p.name}{p.shade ? ' – ' + p.shade : ''} ({p.sku})</option>)}
+                    </select>
+                    <input className="input" style={{ width: 120 }} type="number" value={t.amount ?? ''} onChange={(e) => setV({ ...v, cost_targets: v.cost_targets.map((x: any, j: number) => (j === k ? { ...x, amount: e.target.value } : x)) })} />
+                    <button className="btn sm ghost" onClick={() => setV({ ...v, cost_targets: v.cost_targets.filter((_: any, j: number) => j !== k) })}>✕</button>
+                  </div>
+                ))}
+                <button className="btn sm" onClick={() => setV({ ...v, cost_targets: [...(v.cost_targets || []), { product_id: '', amount: '' }] })}>+ Add product</button>
+                <span className="small muted" style={{ marginLeft: 8 }}>Allocated {inr((v.cost_targets || []).reduce((a: number, t: any) => a + Number(t.amount || 0), 0))} of {inr(v.other_charges)}</span>
+              </div>
+            )}
+            {po && !(v.cost_targets || []).length && <div className="small muted mt">Spread over the goods received on {po.code} by value; the share for goods still to come is added when they arrive.</div>}
+          </div>
+        )}
         <Field label="Invoice copy" full><FileField value={v.file_id} onChange={(fid) => setV({ ...v, file_id: fid })} module="billing" /></Field>
         <Field label="Notes" full><textarea value={v.notes || ''} onChange={s('notes')} /></Field>
       </div>

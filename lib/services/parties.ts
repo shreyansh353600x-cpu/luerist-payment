@@ -229,6 +229,7 @@ export async function deleteParty(ctx: Ctx, id: number, b: any) {
     let mode = 'hidden';
     await c.query('savepoint del_party');
     try {
+      await c.query(`update locations set party_id = null where party_id = $1`, [id]);
       await c.query(`delete from parties where id = $1`, [id]);
       await c.query('release savepoint del_party');
       mode = 'deleted';

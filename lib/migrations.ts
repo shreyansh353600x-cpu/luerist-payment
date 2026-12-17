@@ -804,4 +804,32 @@ alter table products add column if not exists deleted_at timestamptz;
 alter table employees add column if not exists deleted_at timestamptz;
 `,
   },
+  {
+    version: 4,
+    name: 'Costing: materials supplied to manufacturers, landed cost, GST on part of an order',
+    sql: `
+alter table locations add column if not exists party_id int references parties(id);
+alter table po_items add column if not exists components jsonb not null default '[]';
+alter table purchase_orders add column if not exists gst_taxable numeric(14,2);
+alter table grn_items add column if not exists material_cost numeric(14,4) not null default 0;
+alter table purchase_bills add column if not exists cost_targets jsonb;
+create table if not exists cost_allocations (
+  id bigserial primary key,
+  source_type text not null,
+  source_id int not null,
+  po_id int,
+  batch_id int references batches(id),
+  grn_id int,
+  amount numeric(14,2) not null,
+  remaining numeric(14,2) not null default 0,
+  per_unit numeric(14,6) not null default 0,
+  to_cogs numeric(14,2) not null default 0,
+  status text not null default 'active',
+  created_at timestamptz default now()
+);
+create index if not exists cost_allocations_source on cost_allocations (source_type, source_id);
+create index if not exists cost_allocations_grn on cost_allocations (grn_id);
+create index if not exists cost_allocations_po on cost_allocations (po_id);
+`,
+  },
 ];

@@ -1,6 +1,8 @@
 'use client';
 import React, { useState } from 'react';
-import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg, SuperActions, useSuperDelete } from '../ui';
+import { useApi, useApp, useAction, post, patch, PageHead, Table, Badge, Drawer, inr, inr0, fdate, fdt, title, Field, Select, Loading, Stat, Tabs, qty, qs, Modal, today, Seg, SuperActions, useSuperDelete, PartyPicker } from '../ui';
+
+const LOC_TYPES: [string, string][] = [['warehouse', 'Warehouse'], ['stall', 'College stall'], ['event', 'Event location'], ['manufacturer', 'At manufacturer'], ['third_party', 'At a vendor / third party'], ['returns', 'Returns area'], ['damaged', 'Damaged stock area'], ['reserved', 'Reserved']];
 
 const CATEGORIES = ['Sunscreen', 'Lip Gloss', 'Lip Tint', 'Lip Balm', 'Lip Oil', 'Accessories', 'Packaging Materials', 'Other Products'];
 const MOVES: [string, string][] = [
@@ -168,17 +170,18 @@ export function Inventory() {
       {tab === 'locations' && (
         <div className="card">
           <div className="card-head"><h3>Warehouses & stock locations</h3>{can('inventory', 'manage') && <button className="btn sm" onClick={() => setLoc({ type: 'warehouse' })}>+ Location</button>}</div>
-          <Table search={false} rows={locs} cols={[{ k: 'name', label: 'Location' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'address', label: 'Address' }, { k: 'units', label: 'Units', num: true, sum: true },
-            { k: 'x', label: '', render: (r) => <SuperActions small onDelete={async () => { if (await del(`locations/${r.id}`, r.name, 'Only an empty location can be deleted.')) { reloadLocs(); reloadLookups(); } }} /> }]} />
+          <Table search={false} rows={locs} cols={[{ k: 'name', label: 'Location' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'party_name', label: 'Belongs to', render: (r) => r.party_name || <span className="muted">—</span> }, { k: 'address', label: 'Address' }, { k: 'units', label: 'Units', num: true, sum: true },
+            { k: 'x', label: '', render: (r) => <span className="row" style={{ gap: 4 }}>{can('inventory', 'manage') && <button className="btn sm ghost" onClick={() => setLoc({ ...r, editing: true })}>Edit</button>}<SuperActions small onDelete={async () => { if (await del(`locations/${r.id}`, r.name, 'Only an empty location can be deleted.')) { reloadLocs(); reloadLookups(); } }} /></span> }]} />
         </div>
       )}
       {prod && <ProductForm init={prod} onClose={() => setProd(null)} onDone={() => { setProd(null); reload(); }} />}
       {move && <MovementForm init={move} onClose={() => setMove(null)} onDone={() => { setMove(null); reload(); }} />}
       {loc && (
-        <Modal title="New location" onClose={() => setLoc(null)} foot={<><button className="btn" onClick={() => setLoc(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => post('locations', loc), 'Location added')) { setLoc(null); reloadLocs(); reloadLookups(); } }}>Add</button></>}>
+        <Modal title={loc.editing ? `Edit ${loc.name}` : 'New location'} onClose={() => setLoc(null)} foot={<><button className="btn" onClick={() => setLoc(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { if (await run(() => (loc.editing ? patch(`locations/${loc.id}`, { name: loc.name, address: loc.address, party_id: loc.party_id || null }) : post('locations', loc)), loc.editing ? 'Location saved' : 'Location added')) { setLoc(null); reloadLocs(); reloadLookups(); } }}>{loc.editing ? 'Save' : 'Add'}</button></>}>
           <div className="form" style={{ gridTemplateColumns: '1fr' }}>
             <Field label="Name"><input value={loc.name || ''} onChange={(e) => setLoc({ ...loc, name: e.target.value })} /></Field>
-            <Field label="Type"><Select value={loc.type} onChange={(x) => setLoc({ ...loc, type: x })} allowEmpty={false} options={[['warehouse', 'Warehouse'], ['stall', 'College stall'], ['event', 'Event location'], ['manufacturer', 'At manufacturer'], ['returns', 'Returns area'], ['damaged', 'Damaged stock area'], ['reserved', 'Reserved']]} /></Field>
+            {!loc.editing && <Field label="Type"><Select value={loc.type} onChange={(x) => setLoc({ ...loc, type: x })} allowEmpty={false} options={LOC_TYPES} /></Field>}
+            {['manufacturer', 'third_party'].includes(loc.type) && <Field label="Belongs to (contact)" hint="Their portal shows what LUÉRIST stock is kept here"><PartyPicker value={loc.party_id || ''} onChange={(x) => setLoc({ ...loc, party_id: x })} /></Field>}
             <Field label="Address"><input value={loc.address || ''} onChange={(e) => setLoc({ ...loc, address: e.target.value })} /></Field>
           </div>
         </Modal>

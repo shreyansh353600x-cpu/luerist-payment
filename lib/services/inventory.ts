@@ -61,15 +61,33 @@ export async function saveProduct(ctx: Ctx, b: any, id?: number) {
 
 export async function listLocations() {
   return q<any>(
-    `select l.*, coalesce((select sum(qty) from stock_balances b where b.location_id = l.id),0) as units from locations l where l.active order by l.type, l.name`,
+    `select l.*, pt.name as party_name, coalesce((select sum(qty) from stock_balances b where b.location_id = l.id),0) as units
+     from locations l left join parties pt on pt.id = l.party_id where l.active order by l.type, l.name`,
   );
 }
 
 export async function createLocation(ctx: Ctx, b: any) {
   need(ctx, 'inventory', 'manage');
   if (!b.name || !b.type) throw bad('Name and type are required');
-  const row = await one<any>(`insert into locations(name, type, address) values ($1,$2,$3) returning *`, [b.name, b.type, b.address || null]);
+  const dup = await one<any>(`select id from locations where lower(name) = lower($1)`, [String(b.name).trim()]);
+  if (dup) throw bad('A location with this name already exists');
+  const row = await one<any>(`insert into locations(name, type, address, party_id) values ($1,$2,$3,$4) returning *`, [String(b.name).trim(), b.type, b.address || null, b.party_id ? Number(b.party_id) : null]);
   await audit(ctx, 'create', 'inventory', 'location', row.id, null, row);
+  return row;
+}
+
+/** Rename a location, change its address, or link it to a contact (a manufacturer's / printer's site where LUÉRIST stock is kept). */
+export async function updateLocation(ctx: Ctx, id: number, b: any) {
+  need(ctx, 'inventory', 'manage');
+  const old = await one<any>(`select * from locations where id = $1`, [id]);
+  if (!old) throw notFound('Location');
+  const name = String(b.name ?? old.name).trim();
+  if (!name) throw bad('Name is required');
+  const dup = await one<any>(`select id from locations where lower(name) = lower($1) and id <> $2`, [name, id]);
+  if (dup) throw bad('A location with this name already exists');
+  const row = await one<any>(`update locations set name = $2, address = $3, party_id = $4 where id = $1 returning *`,
+    [id, name, b.address !== undefined ? b.address || null : old.address, b.party_id !== undefined ? (b.party_id ? Number(b.party_id) : null) : old.party_id]);
+  await audit(ctx, 'update', 'inventory', 'location', id, old, row);
   return row;
 }
 

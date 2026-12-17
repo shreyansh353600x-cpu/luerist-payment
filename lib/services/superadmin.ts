@@ -2,6 +2,7 @@
 // Finalised money records are never silently erased: "delete" reverses every ledger entry (dated like the original, so every
 // period still adds up), puts stock back, and hides the record; "edit" does that and re-creates the record with the same number.
 import { q, one, tx, bad, notFound, forbidden, sharedTx, Q } from '../db';
+import { revertSourceCost, revertGRNCost } from './costing';
 import { Ctx, audit, checkPassword } from '../auth';
 import { r2, today } from '../util';
 import { refreshLinked, createPayment, postPayment } from './payments';
@@ -417,6 +418,9 @@ export async function voidGRN(c: Q, ctx: Ctx, g: any, reason: string) {
       throw bad(`${left} unit(s) of ${p.name} (${p.sku}) from ${g.code} were already sold or written off. Undo those first.`);
     }
   }
+  // materials taken from the manufacturer's site for this receipt go back there; charges it picked up wait on the order again
+  await c.query(`update stock_movements set status = 'voided' where ref_module = 'grn' and ref_id = $1 and movement_type = 'production_consumption' and status = 'completed'`, [g.id]);
+  await revertGRNCost(c, g.id, g.po_id);
   if (g.journal_entry_id) await voidEntry(c, ctx, g.journal_entry_id, reason);
   const items = await q<any>(`select * from grn_items where grn_id = $1`, [g.id], c);
   for (const it of items) {
@@ -467,7 +471,7 @@ export async function deleteBill(ctx: Ctx, id: number, b: any) {
   return tx(async (c) => {
     const bl = await one<any>(`select * from purchase_bills where id = $1 and deleted_at is null for update`, [id], c);
     if (!bl) throw notFound('Vendor bill');
-    if (bl.status === 'posted') await voidEntry(c, ctx, bl.journal_entry_id, why(b));
+    if (bl.status === 'posted') { await voidEntry(c, ctx, bl.journal_entry_id, why(b)); await revertSourceCost(c, ctx, 'purchase_bill', id, bl.bill_date); }
     await c.query(`update purchase_bills set status = 'cancelled', deleted_at = now(), bill_no = bill_no || '~v' || id where id = $1`, [id]);
     await audit(ctx, 'delete', 'billing', 'purchase_bill', bl.code, bl, null, why(b), c);
     return { ok: true };
@@ -480,11 +484,11 @@ export async function editBill(ctx: Ctx, id: number, b: any) {
     const bl = await one<any>(`select * from purchase_bills where id = $1 and deleted_at is null for update`, [id], c);
     if (!bl) throw notFound('Vendor bill');
     const reason = why(b, 'Edited by Super Admin');
-    if (bl.status === 'posted') await voidEntry(c, ctx, bl.journal_entry_id, reason);
+    if (bl.status === 'posted') { await voidEntry(c, ctx, bl.journal_entry_id, reason); await revertSourceCost(c, ctx, 'purchase_bill', id, bl.bill_date); }
     await c.query(`update purchase_bills set status = 'cancelled' where id = $1`, [id]);
     const old = await retireCode(c, 'purchase_bills', id, ['code', 'bill_no']);
     const nb = await createPurchaseBill(ctx, { po_id: bl.po_id, party_id: bl.party_id, bill_no: bl.bill_no, bill_date: bl.bill_date, goods_value: bl.goods_value, other_charges: bl.other_charges,
-      gst_amount: bl.gst_amount, file_id: bl.file_id, notes: bl.notes, ...b, __code: old.code });
+      gst_amount: bl.gst_amount, file_id: bl.file_id, notes: bl.notes, cost_targets: bl.cost_targets, ...b, __code: old.code });
     await audit(ctx, 'edit', 'billing', 'purchase_bill', old.code, bl, nb, reason, c);
     return nb;
   });
@@ -634,7 +638,7 @@ export async function resetAllData(ctx: Ctx, b: any) {
     await c.query(`truncate journal_lines, journal_entries`);
     const order = [
       'payslips', 'payroll_runs', 'attendance', 'leave_requests', 'holidays', 'approvals', 'notifications', 'records',
-      'sales_items', 'grn_items', 'purchase_bills', 'grns', 'po_change_requests', 'po_status_history', 'stock_movements', 'po_items', 'purchase_orders', 'sales_orders', 'batches',
+      'cost_allocations', 'sales_items', 'grn_items', 'purchase_bills', 'grns', 'po_change_requests', 'po_status_history', 'stock_movements', 'po_items', 'purchase_orders', 'sales_orders', 'batches',
       'funding_repayments', 'loan_schedule', 'funding_sources', 'trading_entries', 'transfers', 'payments', 'expenses', 'products', 'integration_log', 'files', 'password_resets',
     ];
     for (const t of order) await c.query(`delete from ${t}`);
@@ -645,6 +649,7 @@ export async function resetAllData(ctx: Ctx, b: any) {
     await c.query(`update users set party_id = null`);
     await c.query(`delete from accounts where not is_system`);
     await c.query(`update accounts set party_id = null where party_id is not null`);
+    await c.query(`update locations set party_id = null where party_id is not null`);
     await c.query(`delete from parties`);
     await c.query(`delete from locations where not (name = any($1))`, [SEEDED_LOCATIONS]);
     await c.query(`update locations set active = true`);

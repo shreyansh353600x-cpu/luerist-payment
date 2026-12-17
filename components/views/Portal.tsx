@@ -34,6 +34,7 @@ export function Portal() {
               { k: 'expected_delivery', label: 'Delivery by', render: (r) => fdate(r.expected_delivery) }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
             ]} empty={<div className="empty"><b>No orders yet</b>Approved orders from LUÉRIST appear here.</div>} />
           </div>
+          {data.materials && <MaterialsCard m={data.materials} portal />}
           <div className="card mt">
             <div className="card-head"><h3>Payments received</h3></div>
             <Table search={false} rows={data.payments} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'order_code', label: 'Order' }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'mode', label: 'Mode' }, { k: 'reference', label: 'Reference' }, { k: 'x', label: '', render: (r) => <a className="btn sm" href={`/api/pdf/payment-voucher/${r.id}`} target="_blank" rel="noreferrer">Voucher</a> }]} empty={<div className="empty">No payments yet</div>} />
@@ -124,7 +125,8 @@ export function PortalOrder({ id }: { id: number }) {
       <div className="grid g3 mt">
         <div className="card span2">
           <div className="card-head"><h3>Items</h3><span className="small muted">🔒 Approved price & quantity</span></div>
-          <Table search={false} rows={po.items} cols={[{ k: 'product_name', label: 'Product', render: (i) => `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` }, { k: 'quantity', label: 'Qty', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'accepted_qty', label: 'Received by LUÉRIST', num: true }]} />
+          <Table search={false} rows={po.items} cols={[{ k: 'product_name', label: 'Product', render: (i) => <div><b>{i.product_name}</b>{i.shade ? ' – ' + i.shade : ''}<ComponentsNote item={i} /></div> }, { k: 'quantity', label: 'Qty', num: true, sum: true }, { k: 'unit_price', label: 'Rate', money: true }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'accepted_qty', label: 'Received by LUÉRIST', num: true }]} />
+          <OrderCharges po={po} />
           {!['completed', 'cancelled'].includes(po.status) && <div style={{ padding: 12 }}><button className="btn sm" onClick={() => setCr({ reason: '', items: po.items.map((i: any) => ({ id: i.id, quantity: i.quantity, unit_price: i.unit_price, name: `${i.product_name}${i.shade ? ' – ' + i.shade : ''}` })) })}>Request a change</button></div>}
         </div>
         <div className="card card-pad">
@@ -132,6 +134,7 @@ export function PortalOrder({ id }: { id: number }) {
           <ul className="timeline">{[...po.history].reverse().map((h: any) => <li key={h.id}><Badge s={h.status} /> <span className="small muted">{fdt(h.created_at)}</span>{h.note && <div className="small">{h.note}</div>}</li>)}</ul>
         </div>
       </div>
+      {po.materials_status && <MaterialsCard m={po.materials_status} portal title="Our materials for this order" />}
       <div className="grid g2 mt">
         <div className="card card-pad"><h3>Order terms</h3><KV items={[['Deliver to', po.delivery_location], ['Transport by', title(po.transport_responsibility)], ['Payment terms', po.payment_terms], ['Special conditions', po.special_conditions], ['Materials', (po.materials || []).filter((m: any) => m.provider !== 'not_required').map((m: any) => `${m.material}: ${title(m.provider)}`).join(' · ')]]} /></div>
         <div className="card"><div className="card-head"><h3>Payments</h3></div><Table search={false} rows={po.payments} cols={[{ k: 'code', label: 'Voucher' }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'reference', label: 'Ref' }]} empty={<div className="empty">No payments yet</div>} /></div>
@@ -148,6 +151,51 @@ export function PortalOrder({ id }: { id: number }) {
           </div>
         </Drawer>
       )}
+    </div>
+  );
+}
+
+/** "Uses 1 × Lip Gloss Tube 6 ml (from LUÉRIST)" under an order line. */
+export function ComponentsNote({ item }: { item: any }) {
+  const comps = (item.components || []).filter((c: any) => c.qty > 0);
+  if (!comps.length) return null;
+  return <div className="small muted">Uses {comps.map((c: any) => `${c.qty} × ${c.name || 'material'}${c.shade ? ' – ' + c.shade : ''}`).join(', ')} supplied by LUÉRIST</div>;
+}
+
+/** Extra charges, shipping and GST of an order, shown under its items. */
+export function OrderCharges({ po }: { po: any }) {
+  const rows: [string, number][] = [];
+  for (const x of po.extra_charges || []) rows.push([x.label, Number(x.amount)]);
+  if (Number(po.shipping_charges) > 0) rows.push(['Shipping', Number(po.shipping_charges)]);
+  if (po.gst_applicable) rows.push([`GST @ ${Number(po.gst_rate)}%${po.gst_taxable !== null && po.gst_taxable !== undefined ? ` on ${inr0(po.gst_taxable)}` : ''}`, Number(po.gst_amount)]);
+  if (!rows.length) return null;
+  return (
+    <div style={{ padding: '8px 14px 12px' }}>
+      {rows.map(([l, a], i) => <div key={i} className="row between small"><span className="muted">{l}</span><span>{inr(a)}</span></div>)}
+      <div className="row between"><b>Order total</b><b>{inr(po.total)}</b></div>
+    </div>
+  );
+}
+
+/** LUÉRIST stock kept at a manufacturer's / printer's site: quantities only. */
+export function MaterialsCard({ m, portal, title: heading }: { m: any; portal?: boolean; title?: string }) {
+  const n = (x: any) => Number(x || 0).toLocaleString('en-IN');
+  return (
+    <div className="card mt">
+      <div className="card-head">
+        <h3>{heading || (portal ? 'Materials from LUÉRIST with you' : 'Our materials at this site')}</h3>
+        <span className="small muted">{m.sites.length ? m.sites.map((s: any) => s.name).join(', ') : 'No location linked yet'}</span>
+      </div>
+      <Table search={false} rows={m.items} cols={[
+        { k: 'name', label: 'Item', render: (r) => <div><b>{r.name}</b>{r.shade ? ' – ' + r.shade : ''}<div className="small muted">{[r.size, r.sku].filter(Boolean).join(' · ')}</div></div> },
+        { k: 'received', label: portal ? 'Sent to you' : 'Sent there', num: true, sum: true },
+        { k: 'used', label: 'Used in deliveries', num: true, sum: true },
+        { k: 'moved_out', label: 'Moved out', num: true, sum: true },
+        { k: 'in_hand', label: portal ? 'With you now' : 'There now', num: true, sum: true },
+        { k: 'needed', label: 'Needed for open orders', num: true, sum: true },
+        { k: 'spare', label: 'Extra / short', render: (r) => <span className={r.spare < 0 ? 'neg' : 'pos'} style={{ fontWeight: 600 }}>{r.spare < 0 ? `Short ${n(-r.spare)}` : `Extra ${n(r.spare)}`}</span> },
+      ]} empty={<div className="empty">No materials recorded</div>} />
+      {portal && <div className="small muted" style={{ padding: '8px 14px' }}>These belong to LUÉRIST. When you deliver finished goods, the materials used are deducted automatically. Please tell LUÉRIST if any count is different.</div>}
     </div>
   );
 }

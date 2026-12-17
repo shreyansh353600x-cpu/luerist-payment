@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import * as PK from './services/pack';
 import { HttpError, dbConfigured, q, one } from './db';
 import { COOKIE, Ctx, loadCtx, can, need, hashPassword, passwordPolicy, audit } from './auth';
 import { migrationStatus, runMigrations, getSetting, EXPENSE_CATEGORIES } from './setup';
@@ -82,7 +83,7 @@ r('GET', 'lookups', async ({ ctx }) => {
   const staff = ctx.portal === 'staff';
   if (!staff) return out;
   out.money_accounts = await q(`select id, code, name, subtype, party_id from accounts where is_money and active order by subtype, name`);
-  out.locations = await q(`select id, name, type from locations where active order by type, name`);
+  out.locations = await q(`select id, name, type, party_id from locations where active order by type, name`);
   out.parties = await q(`select id, code, name, categories, phone, gstin, mfr_status, supplier_status from parties where status <> 'inactive' order by name`);
   out.products = await q(`select id, sku, name, category, variant, shade, size, unit, selling_price, mrp, gst_rate, base_cost, max_discount, status from products where deleted_at is null order by name, shade`);
   out.expense_categories = (await getSetting<any[]>('expense_categories')) || EXPENSE_CATEGORIES;
@@ -194,6 +195,7 @@ r('POST', 'products', async ({ ctx, b }) => I.saveProduct(ctx, b));
 r('PATCH', 'products/:id', async ({ ctx, p, b }) => I.saveProduct(ctx, b, id(p)));
 r('GET', 'locations', async ({ ctx }) => { need(ctx, 'inventory', 'view'); return I.listLocations(); });
 r('POST', 'locations', async ({ ctx, b }) => I.createLocation(ctx, b));
+r('PATCH', 'locations/:id', async ({ ctx, p, b }) => I.updateLocation(ctx, id(p), b));
 r('GET', 'stock', async ({ ctx, qs }) => I.stockDetail(ctx, qs));
 r('GET', 'stock/movements', async ({ ctx, qs }) => I.listMovements(ctx, qs));
 r('POST', 'stock/movements', async ({ ctx, b }) => I.createMovement(ctx, b));
@@ -263,6 +265,9 @@ async function importFile(req: NextRequest) {
   try { answers = JSON.parse(String(fd.get('answers') || '{}')); } catch { throw new HttpError(400, 'Invalid answers'); }
   return { buf: Buffer.from(await file.arrayBuffer()), answers, allow_repeat: fd.get('allow_repeat') === '1' };
 }
+r('GET', 'import/pack', async ({ ctx }) => PK.packStatus(ctx));
+r('POST', 'import/pack/preview', async ({ ctx, b }) => { if (!ctx.user.is_super_admin) throw new HttpError(403, 'Super Admin only'); return PK.previewPack(ctx, b); });
+r('POST', 'import/pack/run', async ({ ctx, b }) => { if (!ctx.user.is_super_admin) throw new HttpError(403, 'Super Admin only'); return PK.runPack(ctx, b); });
 r('GET', 'import/defaults', async ({ ctx }) => { if (!ctx.user.is_super_admin) throw new HttpError(403, 'Super Admin only'); return IMP.importDefaults(); });
 r('POST', 'import/preview', async ({ ctx, req }) => { const f = await importFile(req); return IMP.previewImport(ctx, f.buf, f.answers); });
 r('POST', 'import/run', async ({ ctx, req }) => { const f = await importFile(req); return IMP.runImport(ctx, f.buf, f.answers, { allow_repeat: f.allow_repeat }); });

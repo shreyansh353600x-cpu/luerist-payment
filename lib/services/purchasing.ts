@@ -5,6 +5,7 @@ import { post, reverse, acct } from '../ledger';
 import { registerApproval, submitForApproval, pendingFor } from '../approvals';
 import { notify, partyUsers, usersWithPerm } from '../notify';
 import { addMovement } from './inventory';
+import { cleanComponents, consumeMaterials, applyWaitingCost, orderValueBefore, applyBillCost, revertSourceCost, partyMaterials } from './costing';
 import { paidAgainst } from './payments';
 
 export const PO_STATUSES = [
@@ -35,7 +36,7 @@ function computeTotals(b: any) {
     if (!(qty > 0)) throw bad(`Quantity is required for ${it.product_name || 'each item'}`);
     if (!(price >= 0)) throw bad(`Price is required for ${it.product_name || 'each item'}`);
     if (it.moq && qty < Number(it.moq) && !b.allow_below_moq) throw bad(`${it.product_name}${it.shade ? ' – ' + it.shade : ''}: quantity ${qty} is below MOQ ${it.moq}`);
-    return { ...it, quantity: qty, unit_price: price, amount: r2(qty * price) };
+    return { ...it, quantity: qty, unit_price: price, amount: r2(qty * price), components: cleanComponents(it.components) };
   });
   if (!items.length) throw bad('Add at least one product line');
   const extras = (b.extra_charges || []).filter((x: any) => Number(x.amount) > 0).map((x: any) => ({ label: x.label || 'Additional charge', amount: r2(x.amount) }));
@@ -43,8 +44,10 @@ function computeTotals(b: any) {
   const subtotal = r2(items.reduce((s: number, i: any) => s + i.amount, 0) + extras.reduce((s: number, x: any) => s + x.amount, 0) + shipping);
   const gstApplicable = !!b.gst_applicable;
   const rate = gstApplicable ? Number(b.gst_rate || 0) : 0;
-  const gst = gstApplicable ? r2((subtotal * rate) / 100) : 0;
-  return { items, extras, shipping, subtotal, gstApplicable, rate, gst, total: r2(subtotal + gst) };
+  // GST can apply to only part of the order (e.g. the billed part of a deal); blank = the whole subtotal
+  const taxable = gstApplicable && b.gst_taxable !== undefined && b.gst_taxable !== null && b.gst_taxable !== '' ? Math.min(subtotal, Math.max(0, Number(b.gst_taxable))) : null;
+  const gst = gstApplicable ? r2(((taxable ?? subtotal) * rate) / 100) : 0;
+  return { items, extras, shipping, subtotal, gstApplicable, rate, gst, taxable: taxable === null ? null : r2(taxable), total: r2(subtotal + gst) };
 }
 
 async function history(c: Q, ctx: Ctx, poId: number, status: string, note?: string) {
@@ -62,17 +65,17 @@ async function writeItems(c: Q, poId: number, items: any[]) {
       if (Number(ex.received_qty) > 0 && ex.product_id && it.product_id && Number(it.product_id) !== ex.product_id) throw bad(`${ex.product_name}: goods are already received, the product cannot be changed`);
       await c.query(
         `update po_items set product_id = $2, product_name = $3, category = $4, sku = $5, variant = $6, shade = $7, size = $8, unit = $9, description = $10, moq = $11,
-           quantity = $12, unit_price = $13, amount = $14, cost_parts = $15 where id = $1`,
+           quantity = $12, unit_price = $13, amount = $14, cost_parts = $15, components = $16 where id = $1`,
         [ex.id, it.product_id || ex.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
-          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components))],
       );
       keep.add(ex.id);
     } else {
       const row = await one<any>(
-        `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id`,
+        `insert into po_items(po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning id`,
         [poId, it.product_id || null, it.product_name, it.category || null, it.sku || null, it.variant || null, it.shade || null, it.size || null, it.unit || 'pcs',
-          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+          it.description || null, it.moq || null, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(cleanComponents(it.components))],
         c,
       );
       keep.add(row.id);
@@ -86,7 +89,7 @@ async function writeItems(c: Q, poId: number, items: any[]) {
   }
 }
 
-const SNAP_COLS = ['party_id', 'materials', 'cost_breakdown', 'extra_charges', 'shipping_charges', 'subtotal', 'gst_applicable', 'gst_rate', 'gst_amount', 'total', 'advance_amount', 'documents',
+const SNAP_COLS = ['party_id', 'materials', 'cost_breakdown', 'extra_charges', 'shipping_charges', 'subtotal', 'gst_applicable', 'gst_rate', 'gst_taxable', 'gst_amount', 'total', 'advance_amount', 'documents',
   'representative', 'representative_contact', 'production_start', 'expected_completion', 'expected_dispatch', 'expected_delivery', 'delivery_location',
   'transport_responsibility', 'special_conditions', 'payment_due_date', 'payment_terms', 'notes', 'order_date'];
 const JSON_COLS = ['materials', 'cost_breakdown', 'extra_charges'];
@@ -108,12 +111,12 @@ async function restoreSnapshot(c: Q, poId: number, snap: any) {
   await c.query(`delete from po_items where po_id = $1 and not (id = any($2)) and not exists (select 1 from grn_items g where g.po_item_id = po_items.id)`, [poId, ids]);
   for (const it of snap.items) {
     await c.query(
-      `insert into po_items(id, po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+      `insert into po_items(id, po_id, product_id, product_name, category, sku, variant, shade, size, unit, description, moq, quantity, unit_price, amount, cost_parts, components)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
        on conflict (id) do update set product_id = excluded.product_id, product_name = excluded.product_name, category = excluded.category, sku = excluded.sku, variant = excluded.variant,
          shade = excluded.shade, size = excluded.size, unit = excluded.unit, description = excluded.description, moq = excluded.moq, quantity = excluded.quantity,
-         unit_price = excluded.unit_price, amount = excluded.amount, cost_parts = excluded.cost_parts`,
-      [it.id, poId, it.product_id, it.product_name, it.category, it.sku, it.variant, it.shade, it.size, it.unit, it.description, it.moq, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {})],
+         unit_price = excluded.unit_price, amount = excluded.amount, cost_parts = excluded.cost_parts, components = excluded.components`,
+      [it.id, poId, it.product_id, it.product_name, it.category, it.sku, it.variant, it.shade, it.size, it.unit, it.description, it.moq, it.quantity, it.unit_price, it.amount, JSON.stringify(it.cost_parts || {}), JSON.stringify(it.components || [])],
     );
   }
 }
@@ -139,10 +142,10 @@ export async function createPO(ctx: Ctx, b: any) {
     vals.order_date = date;
     const keys = Object.keys(vals);
     const po = await one<any>(
-      `insert into purchase_orders(code, order_type, party_id, status, materials, cost_breakdown, extra_charges, shipping_charges, subtotal, gst_applicable, gst_rate, gst_amount, total, advance_amount, documents, created_by${keys.map((k) => ',' + k).join('')})
-       values ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15${keys.map((_, i) => `,$${i + 16}`).join('')}) returning *`,
+      `insert into purchase_orders(code, order_type, party_id, status, materials, cost_breakdown, extra_charges, shipping_charges, subtotal, gst_applicable, gst_rate, gst_amount, total, advance_amount, documents, created_by, gst_taxable${keys.map((k) => ',' + k).join('')})
+       values ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16${keys.map((_, i) => `,$${i + 17}`).join('')}) returning *`,
       [code, type, party.id, JSON.stringify(b.materials || []), JSON.stringify(b.cost_breakdown || {}), JSON.stringify(t.extras), t.shipping, t.subtotal, t.gstApplicable, t.rate, t.gst, t.total,
-        r2(b.advance_amount || 0), b.documents || [], ctx.user.id, ...keys.map((k) => vals[k])],
+        r2(b.advance_amount || 0), b.documents || [], ctx.user.id, t.taxable, ...keys.map((k) => vals[k])],
       c,
     );
     await writeItems(c, po.id, t.items);
@@ -210,7 +213,7 @@ registerApproval('po_change', {
     });
     const t = computeTotals({
       items: newItems, extra_charges: changes.extra_charges ?? po.extra_charges, shipping_charges: changes.shipping_charges ?? po.shipping_charges,
-      gst_applicable: po.gst_applicable, gst_rate: po.gst_rate, allow_below_moq: true,
+      gst_applicable: po.gst_applicable, gst_rate: po.gst_rate, gst_taxable: po.gst_taxable, allow_below_moq: true,
     });
     for (const it of t.items) await c.query(`update po_items set quantity = $2, unit_price = $3, amount = $4 where id = $1`, [it.id, it.quantity, it.unit_price, it.amount]);
     await c.query(
@@ -269,9 +272,9 @@ export async function updatePO(ctx: Ctx, id: number, b: any) {
     const keys = Object.keys(vals);
     const row = await one<any>(
       `update purchase_orders set party_id = $2, materials = $3, cost_breakdown = $4, extra_charges = $5, shipping_charges = $6, subtotal = $7, gst_applicable = $8, gst_rate = $9,
-         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = $14, revision = $15, updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 16}`).join('')} where id = $1 returning *`,
+         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = $14, revision = $15, gst_taxable = $16, updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 17}`).join('')} where id = $1 returning *`,
       [id, newParty, JSON.stringify(b.materials || po.materials), JSON.stringify(b.cost_breakdown || po.cost_breakdown), JSON.stringify(t.extras), t.shipping, t.subtotal,
-        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, restore ? 'pending_approval' : 'draft', revision, ...keys.map((k) => vals[k])],
+        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, restore ? 'pending_approval' : 'draft', revision, t.taxable, ...keys.map((k) => vals[k])],
       c,
     );
     await writeItems(c, id, t.items);
@@ -428,8 +431,23 @@ export async function getPO(ctx: Ctx, id: number, partyScope?: number) {
   const refunds = payments.filter((p) => p.status === 'completed' && p.direction === 'in').reduce((s, p) => s + Number(p.amount), 0);
   const paid = r2(paidOut - refunds);
   const visiblePayments = partyScope ? payments.filter((p) => p.status === 'completed').map((p) => ({ id: p.id, code: p.code, pay_date: p.pay_date, amount: p.amount, mode: p.mode, reference: p.reference, direction: p.direction })) : payments;
+  // materials LUÉRIST supplies for each line (names only — no costs, the manufacturer sees this too)
+  const compIds = Array.from(new Set(items.flatMap((i) => cleanComponents(i.components).map((x) => x.product_id))));
+  if (compIds.length) {
+    const names = new Map((await q<any>(`select id, name, shade, size, sku, unit from products where id = any($1)`, [compIds])).map((p) => [p.id, p]));
+    for (const i of items) i.components = cleanComponents(i.components).map((x) => ({ ...x, ...(names.get(x.product_id) ? { name: names.get(x.product_id).name, shade: names.get(x.product_id).shade, size: names.get(x.product_id).size, sku: names.get(x.product_id).sku, unit: names.get(x.product_id).unit } : {}) }));
+  }
+  const materials_status = compIds.length && po.order_type === 'manufacturing' ? await partyMaterials(null, po.party_id, id) : null;
+  if (!partyScope) {
+    const alloc = await q<any>(
+      `select a.source_id as bill_id, sum(a.amount) filter (where a.batch_id is not null) as added, sum(a.remaining) filter (where a.batch_id is null) as waiting
+       from cost_allocations a where a.source_type = 'purchase_bill' and a.status = 'active' and a.source_id = any($1) group by a.source_id`,
+      [bills.map((b) => b.id)],
+    );
+    for (const b of bills) { const x = alloc.find((a) => a.bill_id === b.id); b.cost_added = Number(x?.added || 0); b.cost_waiting = Number(x?.waiting || 0); }
+  }
   return {
-    ...po, items, history: hist, grns, bills, payments: visiblePayments, change_requests: changes, expenses,
+    ...po, items, history: hist, grns, bills, payments: visiblePayments, change_requests: changes, expenses, materials_status,
     paid, pending: r2(Number(po.total) - paid), billed: r2(bills.filter((b) => b.status === 'posted').reduce((s, b) => s + Number(b.total), 0)),
     can_party_set: PARTY_STATUSES[po.status] || [],
   };
@@ -523,6 +541,9 @@ export async function createGRN(ctx: Ctx, b: any) {
       c,
     );
     let value = 0;
+    let lostMaterials = 0;
+    const before = await orderValueBefore(c, po.id);
+    const newBatches: { batch_id: number; weight: number }[] = [];
     for (const it of items) {
       const pi = await one<any>(`select * from po_items where id = $1 and po_id = $2 for update`, [Number(it.po_item_id), po.id], c);
       if (!pi) throw bad('Item does not belong to this order');
@@ -537,7 +558,14 @@ export async function createGRN(ctx: Ctx, b: any) {
       const missing = r2(dispatched - received);
       shortage += missing; damaged += dmg;
       if (!pi.product_id) await c.query(`update po_items set product_id = $2 where id = $1`, [pi.id, productId]);
-      const unitCost = Number(pi.unit_price);
+      const conv = Number(pi.unit_price);
+      // Materials LUÉRIST supplied (containers, tubes…) are deducted from the manufacturer's site and their cost is added to these units.
+      const matValue = po.order_type === 'manufacturing' && !b.skip_materials
+        ? await consumeMaterials(c, ctx, { po, item: pi, made: dispatched || received, date, grnId: grn.id, grnCode: code })
+        : 0;
+      const matPer = accepted > 0 ? matValue / accepted : 0;
+      if (accepted <= 0) lostMaterials += matValue;
+      const unitCost = Math.round((conv + matPer) * 10000) / 10000;
       let batchId: number | null = null;
       if (it.batch_no) {
         const bt = await one<any>(
@@ -556,13 +584,14 @@ export async function createGRN(ctx: Ctx, b: any) {
         batchId = bt.id;
       }
       await c.query(
-        `insert into grn_items(grn_id, po_item_id, product_id, batch_id, batch_no, mfg_date, expiry_date, ordered_qty, dispatched_qty, received_qty, accepted_qty, damaged_qty, missing_qty, unit_cost)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-        [grn.id, pi.id, productId, batchId, it.batch_no || code, it.mfg_date || null, it.expiry_date || null, pi.quantity, dispatched, received, accepted, dmg, missing, unitCost],
+        `insert into grn_items(grn_id, po_item_id, product_id, batch_id, batch_no, mfg_date, expiry_date, ordered_qty, dispatched_qty, received_qty, accepted_qty, damaged_qty, missing_qty, unit_cost, material_cost)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [grn.id, pi.id, productId, batchId, it.batch_no || code, it.mfg_date || null, it.expiry_date || null, pi.quantity, dispatched, received, accepted, dmg, missing, conv, Math.round(matPer * 10000) / 10000],
       );
       if (accepted > 0) {
         await addMovement(c, ctx, { date, product_id: productId, batch_id: batchId, to: loc.id, qty: accepted, type: 'purchase_receipt', unit_cost: unitCost, ref_module: 'grn', ref_id: grn.id, received_by: b.received_by });
-        value += accepted * unitCost;
+        value += accepted * conv;
+        newBatches.push({ batch_id: batchId!, weight: accepted * conv || 0.0001 });
       }
       if (dmg > 0 && damagedLoc) {
         await addMovement(c, ctx, { date, product_id: productId, batch_id: batchId, to: damagedLoc.id, qty: dmg, type: 'damaged_on_receipt', unit_cost: 0, ref_module: 'grn', ref_id: grn.id, reason: 'Damaged on receipt — claim with vendor' });
@@ -570,14 +599,17 @@ export async function createGRN(ctx: Ctx, b: any) {
       await c.query(`update po_items set received_qty = received_qty + $2, accepted_qty = accepted_qty + $3, damaged_qty = damaged_qty + $4 where id = $1`, [pi.id, received, accepted, dmg]);
     }
     value = r2(value);
+    lostMaterials = r2(lostMaterials);
     const status = shortage > 0 ? 'short_received' : damaged > 0 ? 'damaged_received' : 'accepted';
     let je: any = null;
-    if (value > 0) {
-      je = await post(c, ctx, {
-        date, narration: `Goods received ${code} against ${po.code}`, module: 'grn', type: 'grn', id: grn.id,
-        lines: [{ account_id: await acct('inventory', c), debit: value }, { account_id: await acct('grnb', c), party_id: po.party_id, credit: value }],
-      });
+    if (value > 0 || lostMaterials > 0) {
+      const lines: any[] = [];
+      if (value > 0) lines.push({ account_id: await acct('inventory', c), debit: value }, { account_id: await acct('grnb', c), party_id: po.party_id, credit: value });
+      // materials used for units that all arrived damaged / missing are a loss
+      if (lostMaterials > 0) lines.push({ account_id: await acct('inventory_loss', c), debit: lostMaterials, memo: 'Materials used for units not accepted' }, { account_id: await acct('inventory', c), credit: lostMaterials });
+      je = await post(c, ctx, { date, narration: `Goods received ${code} against ${po.code}`, module: 'grn', type: 'grn', id: grn.id, lines });
     }
+    await applyWaitingCost(c, po.id, grn.id, before, newBatches);
     await c.query(`update grns set status = $2, journal_entry_id = $3 where id = $1`, [grn.id, status, je?.id || null]);
     const sums = await one<any>(`select sum(quantity) as q, sum(least(accepted_qty, quantity)) as a from po_items where po_id = $1`, [po.id], c);
     const newStatus = Number(sums.a) >= Number(sums.q) - 0.001 ? 'delivered' : 'partially_delivered';
@@ -638,14 +670,18 @@ export async function createPurchaseBill(ctx: Ctx, b: any) {
     if (dup) throw bad(`Duplicate: this vendor bill is already recorded as ${dup.code}`);
     const code = b.__code || (await nextCode('PB', c, { fy: true, date }));
     const bill = await one<any>(
-      `insert into purchase_bills(code, po_id, party_id, bill_no, bill_date, goods_value, other_charges, gst_amount, total, file_id, notes, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
-      [code, po?.id || null, partyId, b.bill_no, date, goods, other, gst, total, b.file_id || null, b.notes || null, ctx.user.id],
+      `insert into purchase_bills(code, po_id, party_id, bill_no, bill_date, goods_value, other_charges, gst_amount, total, file_id, notes, created_by, cost_targets)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,
+      [code, po?.id || null, partyId, b.bill_no, date, goods, other, gst, total, b.file_id || null, b.notes || null, ctx.user.id,
+        Array.isArray(b.cost_targets) && b.cost_targets.length ? JSON.stringify(b.cost_targets.map((t: any) => ({ product_id: Number(t.product_id), amount: r2(t.amount) }))) : null],
       c,
     );
+    // other charges (freight, printing, barcodes…) become part of the stock's unit cost
+    const cost = await applyBillCost(c, { id: bill.id, po_id: po?.id || null, other, targets: b.cost_targets });
     const lines: any[] = [{ account_id: await acct('ap', c), party_id: partyId, credit: total }];
     if (goods > 0) lines.push({ account_id: await acct('grnb', c), party_id: partyId, debit: goods, memo: 'Goods received (billed)' });
-    if (other > 0) lines.push({ account_id: await acct('inventory', c), debit: other, memo: 'Landed cost / other charges' });
+    if (r2(other - cost.to_cogs) > 0) lines.push({ account_id: await acct('inventory', c), debit: r2(other - cost.to_cogs), memo: 'Landed cost / other charges added to stock' });
+    if (cost.to_cogs > 0) lines.push({ account_id: await acct('cogs', c), debit: cost.to_cogs, memo: 'Landed cost on units already sold / used' });
     if (gst > 0) lines.push({ account_id: await acct('gst_input', c), debit: gst, memo: 'GST input' });
     const je = await post(c, ctx, { date, narration: `Vendor bill ${b.bill_no} (${code})${po ? ' for ' + po.code : ''}`, module: 'billing', type: 'purchase_bill', id: bill.id, lines });
     await c.query(`update purchase_bills set journal_entry_id = $2 where id = $1`, [bill.id, je.id]);
@@ -661,6 +697,7 @@ export async function cancelPurchaseBill(ctx: Ctx, id: number, reason: string) {
     const bill = await one<any>(`select * from purchase_bills where id = $1 for update`, [id], c);
     if (!bill || bill.status !== 'posted') throw bad('Bill not found or already cancelled');
     await reverse(c, ctx, bill.journal_entry_id, reason);
+    await revertSourceCost(c, ctx, 'purchase_bill', id, today());
     await c.query(`update purchase_bills set status = 'cancelled', bill_no = bill_no || '~v' || id where id = $1`, [id]);
     return { ok: true };
   });
