@@ -94,7 +94,7 @@ async function writeItems(c: Q, poId: number, items: any[]) {
   }
 }
 
-const SNAP_COLS = ['party_id', 'materials', 'cost_breakdown', 'extra_charges', 'shipping_charges', 'subtotal', 'gst_applicable', 'gst_rate', 'gst_taxable', 'gst_amount', 'total', 'advance_amount', 'documents',
+const SNAP_COLS = ['party_id', 'materials', 'cost_breakdown', 'extra_charges', 'shipping_charges', 'subtotal', 'gst_applicable', 'gst_rate', 'gst_taxable', 'itc_percent', 'gst_amount', 'total', 'advance_amount', 'documents',
   'representative', 'representative_contact', 'production_start', 'expected_completion', 'expected_dispatch', 'expected_delivery', 'delivery_location',
   'transport_responsibility', 'special_conditions', 'payment_due_date', 'payment_terms', 'notes', 'order_date'];
 const JSON_COLS = ['materials', 'cost_breakdown', 'extra_charges'];
@@ -147,10 +147,10 @@ export async function createPO(ctx: Ctx, b: any) {
     vals.order_date = date;
     const keys = Object.keys(vals);
     const po = await one<any>(
-      `insert into purchase_orders(code, order_type, party_id, status, materials, cost_breakdown, extra_charges, shipping_charges, subtotal, gst_applicable, gst_rate, gst_amount, total, advance_amount, documents, created_by, gst_taxable${keys.map((k) => ',' + k).join('')})
-       values ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16${keys.map((_, i) => `,$${i + 17}`).join('')}) returning *`,
+      `insert into purchase_orders(code, order_type, party_id, status, materials, cost_breakdown, extra_charges, shipping_charges, subtotal, gst_applicable, gst_rate, gst_amount, total, advance_amount, documents, created_by, gst_taxable, itc_percent${keys.map((k) => ',' + k).join('')})
+       values ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17${keys.map((_, i) => `,$${i + 18}`).join('')}) returning *`,
       [code, type, party.id, JSON.stringify(b.materials || []), JSON.stringify(b.cost_breakdown || {}), JSON.stringify(t.extras), t.shipping, t.subtotal, t.gstApplicable, t.rate, t.gst, t.total,
-        r2(b.advance_amount || 0), b.documents || [], ctx.user.id, t.taxable, ...keys.map((k) => vals[k])],
+        r2(b.advance_amount || 0), b.documents || [], ctx.user.id, t.taxable, itcOf(b.itc_percent), ...keys.map((k) => vals[k])],
       c,
     );
     await writeItems(c, po.id, t.items);
@@ -277,9 +277,9 @@ export async function updatePO(ctx: Ctx, id: number, b: any) {
     const keys = Object.keys(vals);
     const row = await one<any>(
       `update purchase_orders set party_id = $2, materials = $3, cost_breakdown = $4, extra_charges = $5, shipping_charges = $6, subtotal = $7, gst_applicable = $8, gst_rate = $9,
-         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = $14, revision = $15, gst_taxable = $16, updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 17}`).join('')} where id = $1 returning *`,
+         gst_amount = $10, total = $11, advance_amount = $12, documents = $13, status = $14, revision = $15, gst_taxable = $16, itc_percent = $17, updated_at = now()${keys.map((k, i) => `, ${k} = $${i + 18}`).join('')} where id = $1 returning *`,
       [id, newParty, JSON.stringify(b.materials || po.materials), JSON.stringify(b.cost_breakdown || po.cost_breakdown), JSON.stringify(t.extras), t.shipping, t.subtotal,
-        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, restore ? 'pending_approval' : 'draft', revision, t.taxable, ...keys.map((k) => vals[k])],
+        t.gstApplicable, t.rate, t.gst, t.total, r2(b.advance_amount || 0), b.documents || po.documents, restore ? 'pending_approval' : 'draft', revision, t.taxable, b.itc_percent !== undefined ? itcOf(b.itc_percent) : po.itc_percent, ...keys.map((k) => vals[k])],
       c,
     );
     await writeItems(c, id, t.items);
@@ -674,24 +674,29 @@ export async function createPurchaseBill(ctx: Ctx, b: any) {
     const other = money(b.other_charges || 0, 'other charges', true);
     const gst = money(b.gst_amount || 0, 'GST', true);
     const total = r2(goods + other + gst);
+    // GST claimable as input tax credit (ITC); the part that can't be claimed becomes part of the stock's cost
+    const itc = b.itc_percent !== undefined && b.itc_percent !== null && b.itc_percent !== '' ? itcOf(b.itc_percent) : po ? Number(po.itc_percent ?? 100) : 100;
+    const claimable = r2((gst * itc) / 100);
+    const notClaimable = r2(gst - claimable);
     if (total <= 0) throw bad('Bill amount is required');
     const dup = await one<any>(`select code from purchase_bills where party_id = $1 and lower(bill_no) = lower($2) and status = 'posted'`, [partyId, b.bill_no], c);
     if (dup) throw bad(`Duplicate: this vendor bill is already recorded as ${dup.code}`);
     const code = b.__code || (await nextCode('PB', c, { fy: true, date }));
     const bill = await one<any>(
-      `insert into purchase_bills(code, po_id, party_id, bill_no, bill_date, goods_value, other_charges, gst_amount, total, file_id, notes, created_by, cost_targets)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *`,
-      [code, po?.id || null, partyId, b.bill_no, date, goods, other, gst, total, b.file_id || null, b.notes || null, ctx.user.id,
+      `insert into purchase_bills(code, po_id, party_id, bill_no, bill_date, goods_value, other_charges, gst_amount, total, file_id, notes, created_by, itc_percent, gst_rate, cost_targets)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning *`,
+      [code, po?.id || null, partyId, b.bill_no, date, goods, other, gst, total, b.file_id || null, b.notes || null, ctx.user.id, itc, b.gst_rate ? Number(b.gst_rate) : po?.gst_applicable ? Number(po.gst_rate) : null,
         Array.isArray(b.cost_targets) && b.cost_targets.length ? JSON.stringify(b.cost_targets.map((t: any) => ({ product_id: Number(t.product_id), amount: r2(t.amount) }))) : null],
       c,
     );
     // other charges (freight, printing, barcodes…) become part of the stock's unit cost
-    const cost = await applyBillCost(c, { id: bill.id, po_id: po?.id || null, other, targets: b.cost_targets });
+    const toStock = r2(other + notClaimable);
+    const cost = await applyBillCost(c, { id: bill.id, po_id: po?.id || null, other: toStock, targets: b.cost_targets && notClaimable > 0 ? scaleTargets(b.cost_targets, other, toStock) : b.cost_targets });
     const lines: any[] = [{ account_id: await acct('ap', c), party_id: partyId, credit: total }];
     if (goods > 0) lines.push({ account_id: await acct('grnb', c), party_id: partyId, debit: goods, memo: 'Goods received (billed)' });
-    if (r2(other - cost.to_cogs) > 0) lines.push({ account_id: await acct('inventory', c), debit: r2(other - cost.to_cogs), memo: 'Landed cost / other charges added to stock' });
+    if (r2(toStock - cost.to_cogs) > 0) lines.push({ account_id: await acct('inventory', c), debit: r2(toStock - cost.to_cogs), memo: notClaimable > 0 ? 'Other charges + GST not claimable, added to stock' : 'Landed cost / other charges added to stock' });
     if (cost.to_cogs > 0) lines.push({ account_id: await acct('cogs', c), debit: cost.to_cogs, memo: 'Landed cost on units already sold / used' });
-    if (gst > 0) lines.push({ account_id: await acct('gst_input', c), debit: gst, memo: 'GST input' });
+    if (claimable > 0) lines.push({ account_id: await acct('gst_input', c), debit: claimable, memo: `GST input (claimable ${itc}%)` });
     const je = await post(c, ctx, { date, narration: `Vendor bill ${b.bill_no} (${code})${po ? ' for ' + po.code : ''}`, module: 'billing', type: 'purchase_bill', id: bill.id, lines });
     await c.query(`update purchase_bills set journal_entry_id = $2 where id = $1`, [bill.id, je.id]);
     if (po) await history(c, ctx, po.id, po.status, `Vendor bill ${b.bill_no} recorded (₹${total})`);
@@ -721,3 +726,20 @@ export async function listPurchaseBills(ctx: Ctx, f: any) {
 }
 
 export { paidAgainst };
+
+/** Claimable share of GST (input tax credit) as a percentage, 0–100. */
+export function itcOf(v: any) {
+  const n = v === undefined || v === null || v === '' ? 100 : Number(v);
+  if (!(n >= 0 && n <= 100)) throw bad('GST claimable % must be between 0 and 100');
+  return n;
+}
+
+/** Explicit cost targets add up to the other charges; when non-claimable GST is added too, scale them up proportionally. */
+function scaleTargets(targets: any[], from: number, to: number) {
+  if (!(from > 0)) return targets;
+  const f = to / from;
+  const out = targets.map((t: any) => ({ ...t, amount: r2(Number(t.amount) * f) }));
+  const diff = r2(to - out.reduce((s, t) => s + t.amount, 0));
+  if (out.length) out[out.length - 1].amount = r2(out[out.length - 1].amount + diff);
+  return out;
+}

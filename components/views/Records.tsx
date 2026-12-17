@@ -206,7 +206,7 @@ export function RecordsPage({ module }: { module: string }) {
       {stats.length > 0 && <div className="grid g4" style={{ marginBottom: 16 }}>{stats.map(([l, v2]) => <Stat key={l} label={l} value={v2} />)}</div>}
       {ACTIVE_STATES[module] && <Tabs tabs={[['open', 'Open'], ['closed', 'Closed'], ['all', 'All']]} on={tab} set={setTab} />}
       <div className="card">
-        <Table rows={data ? rows : null} onRow={(r) => nav(`${def.route}?open=${r.id}`)}
+        <Table rows={data ? rows : null} bulk={{ kind: `records:${module}`, name: module }} onRow={(r) => nav(`${def.route}?open=${r.id}`)}
           tools={<Select value={status} onChange={setStatus} options={def.statuses.map((s) => [s, title(s)])} placeholder="All statuses" />}
           cols={[
             { k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> },

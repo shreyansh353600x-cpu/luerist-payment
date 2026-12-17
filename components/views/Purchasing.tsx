@@ -26,7 +26,7 @@ export function POList() {
         </>}
       </PageHead>
       <div className="card">
-        <Table rows={data ? rows : null} exportSet="purchase_orders" onRow={(r) => nav(`/purchase-orders/${r.id}`)}
+        <Table rows={data ? rows : null} bulk={{ kind: 'purchase_orders', name: 'orders' }} exportSet="purchase_orders" onRow={(r) => nav(`/purchase-orders/${r.id}`)}
           tools={<>
             <Select value={type} onChange={setType} options={[['manufacturing', 'Manufacturing'], ['supply', 'Supplier']]} placeholder="All types" />
             <Select value={status} onChange={setStatus} options={['draft', 'pending_approval', 'approved', ...STATUS_OPTS, 'partially_delivered', 'delivered', 'rejected'].map((s) => [s, title(s)])} placeholder="All statuses" />
@@ -228,7 +228,8 @@ export function POForm({ id }: { id?: number }) {
             <div className="form mt">
               <Field label="Shipping charged by party"><input type="number" value={v.shipping_charges ?? ''} onChange={s('shipping_charges')} /></Field>
               <Field label="GST applicable?"><YesNo value={!!v.gst_applicable} onChange={(x) => setV({ ...v, gst_applicable: x })} /></Field>
-              {v.gst_applicable && <Field label="GST rate"><Select value={String(v.gst_rate)} onChange={s('gst_rate')} allowEmpty={false} options={[['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>}
+              {v.gst_applicable && <Field label="GST rate"><Select value={String(Number(v.gst_rate))} onChange={s('gst_rate')} allowEmpty={false} options={[['0', '0% (exempt)'], ['3', '3%'], ['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>}
+              {v.gst_applicable && <Field label="GST you can claim (ITC) %" hint={`Claimable ${inr(r2((gst * Number(v.itc_percent ?? 100)) / 100))} of ${inr(gst)}; the rest adds to the product cost`}><input type="number" min={0} max={100} value={v.itc_percent ?? 100} onChange={s('itc_percent')} /></Field>}
               {v.gst_applicable && <Field label="GST bill on" full><Seg opts={[['all', 'All pieces'], ['part', 'Only some pieces']]} on={v.gst_part ? 'part' : 'all'} set={(x) => setV({ ...v, gst_part: x === 'part' })} /></Field>}
               {byPcs && <div className="info-box small full">Enter <b>GST pcs</b> on each product line above. Those pieces come in as <b>GST stock</b>, the rest as <b>without-GST stock</b> — Inventory shows how much of each is left to sell. GST on {inr(taxable)} ({qty(gstPcs)} pcs) = {inr(gst)}.</div>}
             </div>
@@ -508,8 +509,10 @@ export function BillForm({ po, onClose, onDone, edit }: { po?: any; onClose: () 
   const accepted = po ? r2(po.items.reduce((s: number, i: any) => s + Number(i.accepted_qty) * Number(i.unit_price), 0)) : 0;
   const { lookups } = useApp();
   const products: any[] = lookups?.products || [];
-  const [v, setV] = useState<any>(edit ? { bill_no: edit.bill_no, bill_date: edit.bill_date, goods_value: edit.goods_value, other_charges: edit.other_charges, gst_amount: edit.gst_amount, file_id: edit.file_id, notes: edit.notes, party_id: edit.party_id, po_id: edit.po_id, cost_targets: edit.cost_targets || [] }
-    : { po_id: po?.id, party_id: po?.party_id, bill_date: today(), goods_value: accepted || '', gst_amount: po?.gst_applicable ? r2((accepted * Number(po.gst_rate)) / 100) : '' });
+  const [v, setV] = useState<any>(edit ? { bill_no: edit.bill_no, bill_date: edit.bill_date, goods_value: edit.goods_value, other_charges: edit.other_charges, gst_amount: edit.gst_amount, file_id: edit.file_id, notes: edit.notes, party_id: edit.party_id, po_id: edit.po_id, cost_targets: edit.cost_targets || [], itc_percent: edit.itc_percent ?? 100, gst_rate: edit.gst_rate ?? '' }
+    : { po_id: po?.id, party_id: po?.party_id, bill_date: today(), goods_value: accepted || '', gst_rate: po?.gst_applicable ? Number(po.gst_rate) : '', itc_percent: po?.itc_percent ?? 100,
+        gst_amount: po?.gst_applicable ? r2(((po.gst_taxable !== null && po.gst_taxable !== undefined ? Math.min(accepted, Number(po.gst_taxable)) : accepted) * Number(po.gst_rate)) / 100) : '' });
+  const claim = r2((Number(v.gst_amount || 0) * Number(v.itc_percent ?? 100)) / 100);
   const s = (k: string) => (e: any) => setV({ ...v, [k]: e?.target ? e.target.value : e });
   return (
     <Drawer title={edit ? `Edit bill ${edit.bill_no}` : 'Record vendor bill'} sub="The manufacturer’s / supplier’s own invoice — uploaded and recorded, never re-issued by LUÉRIST" onClose={onClose}
@@ -520,7 +523,9 @@ export function BillForm({ po, onClose, onDone, edit }: { po?: any; onClose: () 
         <Field label="Invoice date" req><input type="date" value={v.bill_date} onChange={s('bill_date')} /></Field>
         <Field label="Goods value (taxable)" hint={po ? `Accepted goods at order rates: ${inr(accepted)}` : undefined}><input type="number" value={v.goods_value} onChange={s('goods_value')} /></Field>
         <Field label="Other charges (freight, printing, packing)" hint="Added to the cost of the stock"><input type="number" value={v.other_charges || ''} onChange={s('other_charges')} /></Field>
-        <Field label="GST on invoice"><input type="number" value={v.gst_amount} onChange={s('gst_amount')} /></Field>
+        <Field label="GST rate %"><Select value={v.gst_rate === '' || v.gst_rate === null ? '' : String(Number(v.gst_rate))} onChange={(x) => setV({ ...v, gst_rate: x, gst_amount: x === '' ? v.gst_amount : r2(((Number(v.goods_value || 0) + Number(v.other_charges || 0)) * Number(x)) / 100) })} options={[['0', '0% (exempt)'], ['3', '3%'], ['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} placeholder="No GST" /></Field>
+        <Field label="GST on invoice" hint="Calculated from the rate — edit to match the bill"><input type="number" value={v.gst_amount} onChange={s('gst_amount')} /></Field>
+        <Field label="GST you can claim (ITC) %" hint={`Claimable ${inr(claim)} → GST section; ${inr(r2(Number(v.gst_amount || 0) - claim))} not claimable → added to stock cost`}><input type="number" min={0} max={100} value={v.itc_percent ?? 100} onChange={s('itc_percent')} /></Field>
         <Field label="Total"><input readOnly value={inr(Number(v.goods_value || 0) + Number(v.other_charges || 0) + Number(v.gst_amount || 0))} /></Field>
         {Number(v.other_charges) > 0 && (
           <div className="fieldset full">
@@ -563,7 +568,7 @@ export function GRNList() {
     <div>
       <PageHead title="Goods Receipt" sub="What actually arrived from manufacturers and suppliers — shortages and damage are flagged automatically" />
       <div className="card">
-        <Table rows={data} exportSet="grns" onRow={(r) => setOpen(r.id)} cols={[
+        <Table rows={data} bulk={{ kind: 'grns', name: 'goods-receipts' }} exportSet="grns" onRow={(r) => setOpen(r.id)} cols={[
           { k: 'code', label: 'GRN', render: (r) => <span className="mono">{r.code}</span> }, { k: 'po_code', label: 'Order' }, { k: 'party_name', label: 'From' },
           { k: 'receiving_date', label: 'Received', render: (r) => fdate(r.receiving_date) }, { k: 'location_name', label: 'Location' },
           { k: 'received', label: 'Received', num: true, sum: true }, { k: 'accepted', label: 'Accepted', num: true, sum: true }, { k: 'damaged', label: 'Damaged', num: true, sum: true }, { k: 'missing', label: 'Missing', num: true, sum: true },

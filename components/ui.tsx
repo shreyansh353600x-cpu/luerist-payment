@@ -175,11 +175,18 @@ export function KV({ items }: { items: [string, any][] }) {
 
 // ───────────────────────── table ─────────────────────────
 export type Col = { k: string; label: string; render?: (r: any) => any; num?: boolean; sum?: boolean; money?: boolean; text?: (r: any) => string; w?: number };
+/** Bulk actions on a list: kind = what the rows are (used for bulk delete / import); actions = extra buttons for the selected rows. */
+export type Bulk = { kind?: string; name?: string; onDone?: () => void; importKind?: string; noDelete?: boolean; actions?: (rows: any[], clear: () => void) => any };
 
-export function Table({ rows, cols, onRow, search = true, tools, exportSet, exportQs = '', pageSize = 25, empty, foot = true }: {
-  rows: any[] | null | undefined; cols: Col[]; onRow?: (r: any) => void; search?: boolean; tools?: any; exportSet?: string; exportQs?: string; pageSize?: number; empty?: any; foot?: boolean;
+export function Table({ rows, cols, onRow, search = true, tools, exportSet, exportQs = '', pageSize = 25, empty, foot = true, bulk }: {
+  rows: any[] | null | undefined; cols: Col[]; onRow?: (r: any) => void; search?: boolean; tools?: any; exportSet?: string; exportQs?: string; pageSize?: number; empty?: any; foot?: boolean; bulk?: Bulk;
 }) {
-  const { can } = useApp();
+  const { can, me, toast, bump } = useApp();
+  const ask = useAsk();
+  const [sel, setSel] = useState<Set<any>>(new Set());
+  const [importing, setImporting] = useState(false);
+  const [working, setWorking] = useState(false);
+  useEffect(() => setSel(new Set()), [rows]);
   const [term, setTerm] = useState('');
   const [sort, setSort] = useState<{ k: string; d: 1 | -1 } | null>(null);
   const [page, setPage] = useState(0);
@@ -204,13 +211,57 @@ export function Table({ rows, cols, onRow, search = true, tools, exportSet, expo
   const shown = list.slice(page * pageSize, page * pageSize + pageSize);
   const sums = cols.filter((c) => c.sum);
   const mod = exportSet ? ({ transport: 'transport', food: 'food', grns: 'grn', purchase_bills: 'billing', products: 'inventory', stock: 'inventory', movements: 'inventory', journals: 'ledger', accounts: 'ledger', trial_balance: 'ledger' } as any)[exportSet] || exportSet : '';
+  const keyOf = (r: any) => r.id ?? JSON.stringify(r);
+  const picked = list.filter((r) => sel.has(keyOf(r)));
+  const allOn = list.length > 0 && picked.length === list.length;
+  const toggle = (r: any) => setSel((s0) => { const n = new Set(s0); const k = keyOf(r); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const clear = () => setSel(new Set());
+  const dataCols = cols.filter((c) => c.label && c.k !== 'x');
+  const cellText = (c: Col, r: any) => {
+    if (c.text) return c.text(r);
+    const v = r[c.k];
+    if (v === null || v === undefined) return '';
+    if (typeof v === 'object') return Array.isArray(v) ? v.join(', ') : '';
+    return c.money || c.num ? Number(v) : v;
+  };
+  const exportSel = async (format: 'xlsx' | 'csv') => {
+    setWorking(true);
+    try {
+      const res = await fetch('/api/bulk/export', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: bulk?.name || exportSet || bulk?.kind || 'selection', format, headers: dataCols.map((c) => c.label), rows: picked.map((r) => dataCols.map((c) => cellText(c, r))) }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Export failed');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || `export.${format}`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e: any) { toast(e.message, true); } finally { setWorking(false); }
+  };
+  const deleteSel = async () => {
+    const reason = await ask({ title: `Delete ${picked.length} record(s)?`, danger: true, confirm: 'Delete selected', label: 'Reason', required: true,
+      body: <div className="warn-box">Each record is deleted the same way as deleting it on its own: money and stock entries are reversed and the audit log keeps a copy. Records that can’t be deleted (e.g. stock already sold) are skipped and listed.</div> });
+    if (reason === null) return;
+    setWorking(true);
+    try {
+      const r: any = await post('bulk/delete', { kind: bulk!.kind, ids: picked.map((x) => x.id), reason });
+      if (r.failed.length) toast(`Deleted ${r.done}. ${r.failed.length} not deleted — ${r.failed[0].error}${r.failed.length > 1 ? ` (+${r.failed.length - 1} more)` : ''}`, true);
+      else toast(`Deleted ${r.done} record(s)`);
+      clear();
+      bump();
+      bulk?.onDone?.();
+    } catch (e: any) { toast(e.message, true); } finally { setWorking(false); }
+  };
+  const showBulk = !!bulk;
+  const canDelete = showBulk && !bulk!.noDelete && !!bulk!.kind && !!me?.user?.is_super_admin;
   return (
     <div>
-      {(search || tools || exportSet) && (
+      {(search || tools || exportSet || bulk?.importKind) && (
         <div className="table-tools">
           {search && <input placeholder="Search…" value={term} onChange={(e) => setTerm(e.target.value)} style={{ width: 220 }} />}
           {tools}
           <div style={{ flex: 1 }} />
+          {bulk?.importKind && <button className="btn sm" onClick={() => setImporting(true)}>Import</button>}
           {exportSet && can(mod, 'export') && (
             <>
               <a className="btn sm" href={`/api/export/${exportSet}${exportQs ? exportQs + '&' : '?'}format=xlsx`}>Excel</a>
@@ -219,10 +270,21 @@ export function Table({ rows, cols, onRow, search = true, tools, exportSet, expo
           )}
         </div>
       )}
+      {showBulk && picked.length > 0 && (
+        <div className="bulk-bar">
+          <b>{picked.length} selected</b>
+          <button className="btn sm" disabled={working} onClick={() => exportSel('xlsx')}>Export Excel</button>
+          <button className="btn sm" disabled={working} onClick={() => exportSel('csv')}>Export CSV</button>
+          {bulk!.actions?.(picked, clear)}
+          {canDelete && <button className="btn sm danger" disabled={working} onClick={deleteSel}>Delete selected</button>}
+          <button className="btn sm ghost" onClick={clear}>Clear</button>
+        </div>
+      )}
       <div className="table-wrap">
         <table className="t">
           <thead>
             <tr>
+              {showBulk && <th style={{ width: 34 }} onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="Select all" checked={allOn} onChange={() => setSel(allOn ? new Set() : new Set(list.map(keyOf)))} /></th>}
               {cols.map((c) => (
                 <th key={c.k + c.label} className={c.num || c.money ? 'num' : ''} style={c.w ? { width: c.w } : undefined}
                   onClick={() => setSort((s) => (s?.k === c.k ? { k: c.k, d: s.d === 1 ? -1 : 1 } : { k: c.k, d: 1 }))}>
@@ -233,7 +295,8 @@ export function Table({ rows, cols, onRow, search = true, tools, exportSet, expo
           </thead>
           <tbody>
             {shown.map((r, i) => (
-              <tr key={r.id ?? i} className={onRow ? 'clickable' : ''} onClick={() => onRow && onRow(r)}>
+              <tr key={r.id ?? i} className={`${onRow ? 'clickable' : ''}${showBulk && sel.has(keyOf(r)) ? ' selected' : ''}`} onClick={() => onRow && onRow(r)}>
+                {showBulk && <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="Select row" checked={sel.has(keyOf(r))} onChange={() => toggle(r)} /></td>}
                 {cols.map((c) => (
                   <td key={c.k + c.label} className={c.num || c.money ? 'num' : ''}>
                     {c.render ? c.render(r) : c.money ? inr(r[c.k]) : c.num ? qty(r[c.k]) : r[c.k] ?? '—'}
@@ -245,6 +308,7 @@ export function Table({ rows, cols, onRow, search = true, tools, exportSet, expo
           {foot && sums.length > 0 && list.length > 0 && (
             <tfoot>
               <tr>
+                {showBulk && <td />}
                 {cols.map((c, i) => (
                   <td key={c.k + c.label} className={c.num || c.money ? 'num' : ''}>
                     {c.sum ? (c.money ? inr(list.reduce((s, r) => s + (Number(r[c.k]) || 0), 0)) : qty(list.reduce((s, r) => s + (Number(r[c.k]) || 0), 0))) : i === 0 ? `Total (${list.length})` : ''}
@@ -257,6 +321,7 @@ export function Table({ rows, cols, onRow, search = true, tools, exportSet, expo
       </div>
       {!rows && <Loading />}
       {rows && list.length === 0 && (empty || <Empty title="Nothing here yet" />)}
+      {importing && bulk?.importKind && <ImportDialog kind={bulk.importKind} onClose={() => setImporting(false)} onDone={() => { setImporting(false); bump(); bulk.onDone?.(); }} />}
       {pages > 1 && (
         <div className="pager">
           <span>{list.length} records</span>
@@ -651,5 +716,43 @@ export function SuperActions({ onEdit, onDelete, small }: { onEdit?: () => void;
       {onEdit && <button type="button" className={`btn ${small ? 'sm' : ''}`} onClick={(e) => { e.stopPropagation(); onEdit(); }}>✎ Edit</button>}
       {onDelete && <button type="button" className={`btn danger ${small ? 'sm' : ''}`} onClick={(e) => { e.stopPropagation(); onDelete(); }}>Delete</button>}
     </>
+  );
+}
+
+/** Import rows from an Excel / CSV file: download the template, check the file (nothing saved), then import. */
+export function ImportDialog({ kind, onClose, onDone }: { kind: string; onClose: () => void; onDone: () => void }) {
+  const { toast, reloadLookups } = useApp();
+  const [file, setFile] = useState<File | null>(null);
+  const [res, setRes] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async (dry: boolean) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (dry) fd.append('dry_run', '1');
+      const r = await fetch(`/api/import/rows/${kind}`, { method: 'POST', body: fd, credentials: 'same-origin' });
+      const j = await r.json().catch(() => ({ ok: false, error: `Server error (${r.status})` }));
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Failed');
+      setRes(j.data);
+      if (!dry && !j.data.dry_run) { toast(`Imported: ${j.data.created} new, ${j.data.updated} updated`); reloadLookups(); onDone(); }
+    } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Import ${title(kind)}`} onClose={onClose} foot={<><button className="btn" onClick={onClose}>Close</button><button className="btn" disabled={!file || busy} onClick={() => send(true)}>Check file</button><button className="btn primary" disabled={!file || busy || !res || res.errors?.length > 0} onClick={() => send(false)}>Import</button></>}>
+      <div className="stack">
+        <div className="small">1. <a href={`/api/import/template/${kind}`}>Download the template</a>, fill it in Excel (keep the header row).</div>
+        <div className="small">2. Choose the file (.xlsx or .csv): <input type="file" accept=".xlsx,.csv" onChange={(e) => { setFile(e.target.files?.[0] || null); setRes(null); }} /></div>
+        <div className="small">3. <b>Check file</b> shows what will happen — nothing is saved until you press <b>Import</b>. The import is all-or-nothing.</div>
+        {res && (
+          <div className={res.errors?.length ? 'warn-box' : 'info-box'}>
+            {res.rows} row(s): {res.created} new · {res.updated} updated · {res.skipped} skipped{res.errors?.length ? ` · ${res.errors.length} with errors (fix them and check again)` : ' — ready to import'}
+            {res.errors?.length > 0 && <ul className="small">{res.errors.slice(0, 20).map((e: any) => <li key={e.row}>Row {e.row}: {e.error}</li>)}</ul>}
+            {!res.errors?.length && res.results?.length > 0 && <div className="small muted">{res.results.slice(0, 8).map((x: any) => `${x.action}: ${x.label}`).join(' · ')}{res.results.length > 8 ? ' …' : ''}</div>}
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }

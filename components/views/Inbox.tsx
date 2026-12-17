@@ -12,7 +12,7 @@ export function Approvals() {
       <PageHead title="Approvals" sub="Orders, payments, expenses, transfers, stock adjustments and change requests that need a decision" />
       <Tabs tabs={[['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['returned', 'Returned'], ['all', 'All']]} on={status} set={setStatus} />
       <div className="card">
-        <Table rows={data} onRow={(r) => nav(`/approvals?open=${r.id}`)} cols={[
+        <Table rows={data} bulk={{ name: 'approvals', noDelete: true }} onRow={(r) => nav(`/approvals?open=${r.id}`)} cols={[
           { k: 'code', label: 'Request', render: (r) => <span className="mono">{r.code}</span> },
           { k: 'title', label: 'Details', render: (r) => <div><b>{r.title}</b><div className="small muted">{title(r.type)}{r.description ? ' · ' + r.description : ''}</div></div> },
           { k: 'requested_by_name', label: 'Requested by', render: (r) => <div>{r.requested_by_name || 'System'}<div className="small muted">{fdt(r.created_at)}</div></div> },

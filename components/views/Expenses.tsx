@@ -87,9 +87,9 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId, superEdit }: a
         </Field>
         {v.tax_applicable && (
           <div className="cond">
-            <Field label="GST rate %"><Select value={v.tax_rate} onChange={s('tax_rate')} options={[['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>
+            <Field label="GST rate %"><Select value={v.tax_rate} onChange={s('tax_rate')} options={[['0', '0% (exempt)'], ['3', '3%'], ['5', '5%'], ['12', '12%'], ['18', '18%'], ['28', '28%']]} /></Field>
             <Field label="Tax amount" hint="Calculated — edit if the bill differs"><input type="number" value={v.tax_amount ?? ''} placeholder={String(tax)} onChange={s('tax_amount')} /></Field>
-            <Field label="Input credit claimable?"><YesNo value={v.tax_recoverable !== false} onChange={(x) => setV({ ...v, tax_recoverable: x })} /></Field>
+            <Field label="GST you can claim (ITC) %" hint={`Claimable ${inr(r2((tax * Number(v.itc_percent ?? (v.tax_recoverable === false ? 0 : 100))) / 100))} — the rest is added to the cost`}><input type="number" min={0} max={100} value={v.itc_percent ?? (v.tax_recoverable === false ? 0 : 100)} onChange={(e) => setV({ ...v, itc_percent: e.target.value, tax_recoverable: Number(e.target.value) > 0 })} /></Field>
             <Field label="Vendor bill number"><input value={v.bill_no || ''} onChange={s('bill_no')} /></Field>
           </div>
         )}
@@ -97,7 +97,10 @@ export function ExpenseForm({ init = {}, onClose, onDone, editId, superEdit }: a
           <Select value={v.related_module} onChange={(x) => setV({ ...v, related_module: x, related_id: undefined, related_label: undefined, purchase_order_id: undefined })} options={RELATED} placeholder="Not linked" />
         </Field>
         {v.related_module === 'purchase_orders' ? (
-          <Field label="Order"><Select value={v.related_id} onChange={(x) => { const p = (pos || []).find((y) => String(y.id) === String(x)); setV({ ...v, related_id: x, purchase_order_id: x, related_label: p ? `${p.code} · ${p.party_name}` : '' }); }} options={(pos || []).map((p) => [p.id, `${p.code} · ${p.party_name}`])} /></Field>
+          <>
+            <Field label="Order"><Select value={v.related_id} onChange={(x) => { const p = (pos || []).find((y) => String(y.id) === String(x)); setV({ ...v, related_id: x, purchase_order_id: x, related_label: p ? `${p.code} · ${p.party_name}` : '' }); }} options={(pos || []).map((p) => [p.id, `${p.code} · ${p.party_name}`])} /></Field>
+            {v.purchase_order_id && <Field label="Add to the cost of this order's stock?" hint="Yes for freight / shipping of goods coming in — it then counts in the product's cost, not as a business expense"><YesNo value={(v.details?.add_to_stock ?? transport) !== false} onChange={(x) => setV({ ...v, details: { ...v.details, add_to_stock: x } })} /></Field>}
+          </>
         ) : RECORD_LINKS.includes(v.related_module) ? (
           <Field label="Record"><Select value={v.related_id} onChange={(x) => { const r = (recs || []).find((y) => String(y.id) === String(x)); setV({ ...v, related_id: x, related_label: r ? `${r.code} · ${r.title}` : '' }); }} options={(recs || []).map((r) => [r.id, `${r.code} · ${r.title}`])} /></Field>
         ) : v.related_module ? (
@@ -172,7 +175,7 @@ export function ExpenseDetail({ id, onClose }: { id: number; onClose: () => void
           <Stat label="Accounting head" value={<span style={{ fontSize: 14 }}>{e.account_code} · {e.account_name}</span>} />
         </div>
         <div className="card card-pad">
-          <KV items={[['Category', `${e.category}${e.subcategory ? ' / ' + e.subcategory : ''}`], ['Vendor', e.vendor || e.vendor_name], ['Date', fdate(e.expense_date)], ['Amount', inr(e.amount)], ['Tax', e.tax_applicable ? `${e.tax_rate}% · ${inr(e.tax_amount)}${e.tax_recoverable ? ' (input credit)' : ''}` : 'No'],
+          <KV items={[['Category', `${e.category}${e.subcategory ? ' / ' + e.subcategory : ''}`], ['Vendor', e.vendor || e.vendor_name], ['Date', fdate(e.expense_date)], ['Amount', inr(e.amount)], ['Tax', e.tax_applicable ? `${e.tax_rate}% · ${inr(e.tax_amount)} · claimable ${e.tax_recoverable ? Number(e.itc_percent ?? 100) : 0}% = ${inr(r2((Number(e.tax_amount) * (e.tax_recoverable ? Number(e.itc_percent ?? 100) : 0)) / 100))}` : 'No'], ['Cost goes to', e.purchase_order_id && (e.details?.add_to_stock ?? e.category === 'Transport') !== false ? `Stock cost of ${e.related_label || 'the linked order'}` : 'Business expense'],
             ['Treatment', title(e.accounting_class)], ['Linked to', e.related_label || (e.related_module && title(e.related_module))], ['Payment', e.pay_mode === 'paid' ? `Paid from ${e.paid_from_name}` : e.pay_mode === 'personal' ? `Paid personally by ${e.personal_name} → reimbursable` : 'To be paid'],
             ['Transport', e.category === 'Transport' ? [det.transport_type, [det.pickup, det.destination].filter(Boolean).join(' → '), det.mode, det.vehicle, det.courier, det.tracking && `#${det.tracking}`].filter(Boolean).join(' · ') : null],
             ['Food', e.category === 'Food' ? [det.occasion, det.food_type, det.participants, det.persons && `${det.persons} persons`].filter(Boolean).join(' · ') : null],
@@ -217,7 +220,7 @@ export function Expenses({ view }: { view: 'expenses' | 'transport' | 'food' }) 
         <Stat label="Awaiting approval" value={(data || []).filter((e) => e.status === 'pending_approval').length} />
       </div>
       <div className="card">
-        <Table rows={data} exportSet={view} onRow={(r) => nav(`${base}?open=${r.id}`)}
+        <Table rows={data} bulk={{ kind: 'expenses', name: view, importKind: 'expenses' }} exportSet={view} onRow={(r) => nav(`${base}?open=${r.id}`)}
           tools={<>
             {view === 'expenses' && <Select value={cat} onChange={setCat} options={(lookups?.expense_categories || []).map((c: any) => [c.name, c.name])} placeholder="All categories" />}
             <Select value={status} onChange={setStatus} options={[['draft', 'Draft'], ['pending_approval', 'Pending approval'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled']]} placeholder="Any status" />

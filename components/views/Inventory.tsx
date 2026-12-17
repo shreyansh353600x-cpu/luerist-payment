@@ -99,6 +99,7 @@ export function Inventory() {
   const totals = (products || []).reduce((a, p) => ({ avail: a.avail + Number(p.available), gst: a.gst + Number(p.available_gst || 0), value: a.value + Number(p.stock_value), low: a.low + (Number(p.reorder_level) > 0 && Number(p.available) <= Number(p.reorder_level) ? 1 : 0), dmg: a.dmg + Number(p.damaged) }), { avail: 0, gst: 0, value: 0, low: 0, dmg: 0 });
   const { data: pack, reload: reloadPack } = useApi<any>(tab === 'packaging' ? 'stock/packaging' : null, [tab]);
   const ask = useAsk();
+  const [bulkEdit, setBulkEdit] = useState<any>(null);
   const t = today();
   const in90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
   return (
@@ -118,6 +119,7 @@ export function Inventory() {
       {tab === 'products' && (
         <div className="card">
           <Table rows={(focus ? (products || []).filter((p) => String(p.id) === focus) : products || []).map((p) => ({ ...p, non_gst: Number(p.available) - Number(p.available_gst || 0) }))} exportSet="products" onRow={(r) => setProd(r)}
+            bulk={{ kind: 'products', name: 'products', importKind: 'products', actions: (rows) => can('inventory', 'edit') && <button className="btn sm primary" onClick={() => setBulkEdit({ ids: rows.map((r) => r.id), n: rows.length, changes: {} })}>Edit selected</button> }}
             tools={<Select value={cat} onChange={setCat} options={CATEGORIES.map((c) => [c, c])} placeholder="All categories" />}
             cols={[
               { k: 'sku', label: 'SKU', render: (r) => <span className="mono">{r.sku}</span> },
@@ -132,7 +134,7 @@ export function Inventory() {
       )}
       {tab === 'stock' && (
         <div className="card">
-          <Table rows={stock} exportSet="stock" cols={[
+          <Table rows={stock} bulk={{ name: 'stock-by-location', noDelete: true }} exportSet="stock" cols={[
             { k: 'name', label: 'Product', render: (r) => <div><b>{r.name}</b>{r.shade && ` – ${r.shade}`}<div className="small muted mono">{r.sku}</div></div>, text: (r) => `${r.name} ${r.shade} ${r.sku} ${r.location}` },
             { k: 'location', label: 'Location', render: (r) => <div>{r.location}<div className="small muted">{title(r.location_type)}</div></div> },
             { k: 'batch_no', label: 'Batch' }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expired ? 'neg' : r.near_expiry ? 'small' : ''}>{fdate(r.expiry_date)} {r.expired && <Badge s="expired" />}{r.near_expiry && !r.expired && <Badge s="pending">Near</Badge>}</span> },
@@ -175,7 +177,7 @@ export function Inventory() {
       ))}
       {tab === 'batches' && (
         <div className="card">
-          <Table rows={batches} onRow={(r) => setBatch(r)} cols={[
+          <Table rows={batches} bulk={{ name: 'batches', noDelete: true }} onRow={(r) => setBatch(r)} cols={[
             { k: 'batch_no', label: 'Batch', render: (r) => <span><span className="mono">{r.batch_no}</span> {r.gst_billed && <Badge s="approved">GST</Badge>}</span> }, { k: 'name', label: 'Product', render: (r) => `${r.name}${r.shade ? ' – ' + r.shade : ''}` },
             { k: 'mfg_date', label: 'Mfg', render: (r) => fdate(r.mfg_date) }, { k: 'expiry_date', label: 'Expiry', render: (r) => <span className={r.expiry_date && r.expiry_date < t ? 'neg' : ''}>{fdate(r.expiry_date)}</span> },
             { k: 'received_date', label: 'Received', render: (r) => fdate(r.received_date) }, { k: 'unit_cost', label: 'Unit cost', money: true }, { k: 'qty', label: 'In stock', num: true, sum: true },
@@ -184,7 +186,7 @@ export function Inventory() {
       )}
       {tab === 'movements' && (
         <div className="card">
-          <Table rows={moves} exportSet="movements" cols={[
+          <Table rows={moves} bulk={{ kind: 'movements', name: 'stock-movements' }} exportSet="movements" cols={[
             { k: 'code', label: 'ID', render: (r) => <div><span className="mono">{r.code}</span><div className="small muted">{fdate(r.movement_date)}</div></div> },
             { k: 'movement_type', label: 'Type', render: (r) => title(r.movement_type) },
             { k: 'name', label: 'Product', render: (r) => <div>{r.name}{r.shade ? ` – ${r.shade}` : ''}<div className="small muted">{r.batch_no}</div></div> },
@@ -220,6 +222,18 @@ export function Inventory() {
             {!loc.editing && <Field label="Type"><Select value={loc.type} onChange={(x) => setLoc({ ...loc, type: x })} allowEmpty={false} options={LOC_TYPES} /></Field>}
             {['manufacturer', 'third_party'].includes(loc.type) && <Field label="Belongs to (contact)" hint="Their portal shows what LUÉRIST stock is kept here"><PartyPicker value={loc.party_id || ''} onChange={(x) => setLoc({ ...loc, party_id: x })} /></Field>}
             <Field label="Address"><input value={loc.address || ''} onChange={(e) => setLoc({ ...loc, address: e.target.value })} /></Field>
+          </div>
+        </Modal>
+      )}
+      {bulkEdit && (
+        <Modal title={`Edit ${bulkEdit.n} product(s)`} onClose={() => setBulkEdit(null)} foot={<><button className="btn" onClick={() => setBulkEdit(null)}>Cancel</button><button className="btn primary" disabled={busy} onClick={async () => { const r: any = await run(() => post('bulk/products', bulkEdit), 'Products updated'); if (r) { setBulkEdit(null); reload(); reloadLookups(); } }}>Save</button></>}>
+          <div className="info-box small">Only filled fields change; blank fields stay as they are. Prices also accept a change like <b>+10%</b> or <b>-5%</b>.</div>
+          <div className="form mt">
+            {[['selling_price', 'Selling price (₹)'], ['mrp', 'MRP (₹)'], ['gst_rate', 'GST %'], ['reorder_level', 'Reorder level'], ['max_discount', 'Max discount %'], ['hsn', 'HSN code']].map(([k, l]) => (
+              <Field key={k} label={l}><input value={bulkEdit.changes[k] ?? ''} onChange={(e) => setBulkEdit({ ...bulkEdit, changes: { ...bulkEdit.changes, [k]: e.target.value } })} /></Field>
+            ))}
+            <Field label="Category"><Select value={bulkEdit.changes.category || ''} onChange={(x) => setBulkEdit({ ...bulkEdit, changes: { ...bulkEdit.changes, category: x } })} options={CATEGORIES.map((c) => [c, c])} placeholder="No change" /></Field>
+            <Field label="Status"><Select value={bulkEdit.changes.status || ''} onChange={(x) => setBulkEdit({ ...bulkEdit, changes: { ...bulkEdit.changes, status: x } })} options={[['active', 'Active'], ['on_hold', 'On hold'], ['inactive', 'Discontinued']]} placeholder="No change" /></Field>
           </div>
         </Modal>
       )}

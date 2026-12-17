@@ -82,7 +82,7 @@ export function Ledger() {
       <Tabs tabs={[['journals', 'Journal entries'], ['accounts', 'Chart of accounts']]} on={tab} set={setTab} />
       {tab === 'journals' && (
         <div className="card">
-          <Table rows={js} exportSet="journals" onRow={(r) => nav(`/ledger?entry=${r.id}`)}
+          <Table rows={js} bulk={{ name: 'journal-entries', noDelete: true }} exportSet="journals" onRow={(r) => nav(`/ledger?entry=${r.id}`)}
             tools={<>
               <Select value={mod} onChange={setMod} options={['funding', 'transfers', 'trading', 'payments', 'expenses', 'transport', 'food', 'grn', 'billing', 'sales', 'inventory', 'accounts', 'wallets', 'ledger'].map((m) => [m, title(m)])} placeholder="All modules" />
               <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /><input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
@@ -97,7 +97,7 @@ export function Ledger() {
       )}
       {tab === 'accounts' && (
         <div className="card">
-          <Table rows={coa} exportSet="accounts" pageSize={100} onRow={(r) => setStmt(r)} cols={[
+          <Table rows={coa} bulk={{ name: 'chart-of-accounts', noDelete: true }} exportSet="accounts" pageSize={100} onRow={(r) => setStmt(r)} cols={[
             { k: 'code', label: 'Code', render: (r) => <span className="mono">{r.code}</span> }, { k: 'name', label: 'Account', render: (r) => <div>{r.name}{r.party_name && <div className="small muted">{r.party_name}</div>}</div> },
             { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'subtype', label: 'Group', render: (r) => title(r.subtype) },
             { k: 'debit', label: 'Debits', money: true }, { k: 'credit', label: 'Credits', money: true },
@@ -124,9 +124,9 @@ function Section({ titleText, rows, total, sign = 1 }: { titleText: string; rows
   );
 }
 
-export function Reports() {
-  const { query } = useApp();
-  const [tab, setTab] = useState(query.get('tab') || 'pnl');
+export function Reports({ initial }: { initial?: string } = {}) {
+  const { query, nav } = useApp();
+  const [tab, setTab] = useState(initial || query.get('tab') || 'pnl');
   const [period, setPeriod] = useState('fy');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -177,7 +177,7 @@ export function Reports() {
           )}
           {tab === 'trial_balance' && (
             <div className="card">
-              <Table rows={data.rows} exportSet="trial_balance" pageSize={200} cols={[{ k: 'code', label: 'Code', render: (r) => <span className="mono">{r.code}</span> }, { k: 'name', label: 'Account' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'dr_balance', label: 'Debit', money: true, sum: true }, { k: 'cr_balance', label: 'Credit', money: true, sum: true }]} />
+              <Table rows={data.rows} bulk={{ name: 'trial-balance', noDelete: true }} exportSet="trial_balance" pageSize={200} cols={[{ k: 'code', label: 'Code', render: (r) => <span className="mono">{r.code}</span> }, { k: 'name', label: 'Account' }, { k: 'type', label: 'Type', render: (r) => title(r.type) }, { k: 'dr_balance', label: 'Debit', money: true, sum: true }, { k: 'cr_balance', label: 'Credit', money: true, sum: true }]} />
             </div>
           )}
           {tab === 'cash_flow' && (
@@ -202,15 +202,40 @@ export function Reports() {
             </div>
           )}
           {tab === 'gst' && (
-            <div className="grid g3">
-              <Stat label="Output GST (on sales)" value={inr(data.output_tax)} />
-              <Stat label="Input credit (on purchases)" value={inr(data.input_credit)} />
-              <Stat hero label="Net GST payable" value={inr(data.net_payable)} sub="Before reconciliation with GSTR-2B" />
+            <div className="stack">
+              <div className="grid g4">
+                <Stat hero label="GST you can claim (ITC)" value={inr(data.totals?.claimable ?? data.input_credit)} sub="From bills & expenses recorded" />
+                <Stat label="Will be claimable later" value={inr(data.totals?.claimable_later || 0)} sub="GST on open orders, once their GST bill is recorded" />
+                <Stat label="Output GST (on sales)" value={inr(data.output_tax)} sub={data.sales ? `${data.sales.n} sale(s) · taxable ${inr0(data.sales.taxable)}` : undefined} />
+                <Stat label={Number(data.net_payable) >= 0 ? 'Net GST payable' : 'Credit carried forward'} value={inr(Math.abs(Number(data.net_payable)))} sub="Output GST − ITC (match with GSTR-2B before filing)" />
+              </div>
+              <div className="card">
+                <div className="card-head"><h3>Input tax credit register</h3><span className="small muted">GST paid {inr(data.totals?.gst_paid || 0)} · claimable {inr(data.totals?.claimable || 0)} · not claimable (added to cost) {inr(data.totals?.not_claimable || 0)}</span></div>
+                <Table rows={data.itc || []} bulk={{ name: 'gst-input-credit', noDelete: true }} cols={[
+                  { k: 'doc_date', label: 'Date', render: (r) => fdate(r.doc_date) },
+                  { k: 'party', label: 'Vendor', render: (r) => <div><b>{r.party || '—'}</b><div className="small muted">{r.gstin || 'No GSTIN on record'}</div></div> },
+                  { k: 'code', label: 'Document', render: (r) => <div><span className="mono">{r.code}</span><div className="small muted">{r.doc_type}{r.doc_no ? ` · bill ${r.doc_no}` : ''}{r.order_code ? ` · ${r.order_code}` : ''}</div></div> },
+                  { k: 'taxable', label: 'Taxable', money: true, sum: true }, { k: 'rate', label: 'GST %', render: (r) => (r.rate !== null && r.rate !== undefined ? `${Number(r.rate)}%` : '—') },
+                  { k: 'gst', label: 'GST paid', money: true, sum: true }, { k: 'itc_percent', label: 'Claim %', render: (r) => `${Number(r.itc_percent)}%` },
+                  { k: 'claimable', label: 'Claimable', money: true, sum: true }, { k: 'not_claimable', label: 'Not claimable', money: true, sum: true },
+                ]} empty={<div className="empty">No GST paid on purchases in this period</div>} />
+              </div>
+              {(data.open_orders || []).length > 0 && (
+                <div className="card">
+                  <div className="card-head"><h3>GST on open orders (claim after the GST bill arrives)</h3></div>
+                  <Table search={false} rows={data.open_orders} onRow={(r) => nav(`/purchase-orders/${r.id}`)} cols={[
+                    { k: 'code', label: 'Order', render: (r) => <span className="mono">{r.code}</span> }, { k: 'party', label: 'Vendor', render: (r) => <div>{r.party}<div className="small muted">{r.gstin || 'Add their GSTIN on the contact'}</div></div> },
+                    { k: 'gst_taxable', label: 'On GST bill', money: true }, { k: 'rate', label: 'GST %', render: (r) => `${Number(r.rate)}%` }, { k: 'order_gst', label: 'Order GST', money: true, sum: true },
+                    { k: 'billed_gst', label: 'Billed so far', money: true, sum: true }, { k: 'claimable_later', label: 'Claimable later', money: true, sum: true },
+                  ]} />
+                </div>
+              )}
+              <div className="info-box small">Claim only what appears in your GSTR-2B (the vendor must file their GST return with your GSTIN on the invoice). Confirm with your CA before filing.</div>
             </div>
           )}
           {tab === 'party_balances' && (
             <div className="card">
-              <Table rows={data} cols={[{ k: 'name', label: 'Party', render: (r) => <div><b>{r.name}</b><div className="small muted">{r.code} · {r.categories.map(title).join(', ')}</div></div> }, { k: 'payable', label: 'We owe (vendors)', money: true, sum: true }, { k: 'receivable', label: 'Owed to us', money: true, sum: true }, { k: 'reimbursement', label: 'Reimbursement due', money: true, sum: true }, { k: 'funding_liability', label: 'Loans / borrowings', money: true, sum: true }]} />
+              <Table rows={data} bulk={{ name: 'party-balances', noDelete: true }} cols={[{ k: 'name', label: 'Party', render: (r) => <div><b>{r.name}</b><div className="small muted">{r.code} · {r.categories.map(title).join(', ')}</div></div> }, { k: 'payable', label: 'We owe (vendors)', money: true, sum: true }, { k: 'receivable', label: 'Owed to us', money: true, sum: true }, { k: 'reimbursement', label: 'Reimbursement due', money: true, sum: true }, { k: 'funding_liability', label: 'Loans / borrowings', money: true, sum: true }]} />
             </div>
           )}
         </>
@@ -243,14 +268,14 @@ export function Billing() {
       </PageHead>
       <Tabs tabs={[['invoices', 'Sales invoices'], ['pos', 'Purchase orders'], ['payments', 'Payment vouchers'], ['receipts', 'Receipt vouchers'], ['expenses', 'Expense vouchers'], ['transfers', 'Transfer vouchers'], ['grns', 'Goods receipts'], ['bills', 'Vendor bills']]} on={tab} set={setTab} />
       <div className="card">
-        {tab === 'invoices' && <Table rows={sales} exportSet="sales" onRow={(r) => nav(`/sales/${r.id}`)} cols={[{ k: 'invoice_no', label: 'Invoice', render: (r) => <span className="mono">{r.invoice_no}</span> }, { k: 'order_date', label: 'Date', render: (r) => fdate(r.order_date) }, { k: 'customer_name', label: 'Customer' }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('sales-invoice')]} />}
-        {tab === 'pos' && <Table rows={(pos || []).filter((p) => !['draft', 'pending_approval', 'rejected'].includes(p.status))} onRow={(r) => nav(`/purchase-orders/${r.id}`)} cols={[{ k: 'code', label: 'Order', render: (r) => <span className="mono">{r.code}</span> }, { k: 'party_name', label: 'Party' }, { k: 'order_date', label: 'Date', render: (r) => fdate(r.order_date) }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('purchase-order')]} />}
-        {tab === 'payments' && <Table rows={(pays || []).filter((p) => p.direction === 'out')} exportSet="payments" onRow={(r) => nav(`/payments?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'party_name', label: 'Paid to' }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'purpose', label: 'Purpose' }, pdf('payment-voucher')]} />}
-        {tab === 'receipts' && <Table rows={(pays || []).filter((p) => p.direction === 'in')} onRow={(r) => nav(`/payments?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'party_name', label: 'Received from' }, { k: 'amount', label: 'Amount', money: true, sum: true }, pdf('receipt-voucher')]} />}
-        {tab === 'expenses' && <Table rows={exps} onRow={(r) => nav(`/expenses?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'expense_date', label: 'Date', render: (r) => fdate(r.expense_date) }, { k: 'title', label: 'Expense' }, { k: 'category', label: 'Category' }, { k: 'total', label: 'Total', money: true, sum: true }, pdf('expense-voucher')]} />}
-        {tab === 'transfers' && <Table rows={trs} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'transfer_date', label: 'Date', render: (r) => fdate(r.transfer_date) }, { k: 'from_name', label: 'From' }, { k: 'to_name', label: 'To' }, { k: 'amount', label: 'Amount', money: true, sum: true }, pdf('transfer-voucher')]} />}
-        {tab === 'grns' && <Table rows={grns} cols={[{ k: 'code', label: 'GRN', render: (r) => <span className="mono">{r.code}</span> }, { k: 'po_code', label: 'Order' }, { k: 'party_name', label: 'From' }, { k: 'receiving_date', label: 'Received', render: (r) => fdate(r.receiving_date) }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('grn')]} />}
-        {tab === 'bills' && <Table rows={bills} exportSet="purchase_bills" cols={[{ k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> }, { k: 'bill_no', label: 'Vendor invoice' }, { k: 'bill_date', label: 'Date', render: (r) => fdate(r.bill_date) }, { k: 'party_name', label: 'Vendor' }, { k: 'po_code', label: 'Order' }, { k: 'gst_amount', label: 'GST', money: true, sum: true }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
+        {tab === 'invoices' && <Table rows={sales} bulk={{ kind: 'sales', name: 'invoices' }} exportSet="sales" onRow={(r) => nav(`/sales/${r.id}`)} cols={[{ k: 'invoice_no', label: 'Invoice', render: (r) => <span className="mono">{r.invoice_no}</span> }, { k: 'order_date', label: 'Date', render: (r) => fdate(r.order_date) }, { k: 'customer_name', label: 'Customer' }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('sales-invoice')]} />}
+        {tab === 'pos' && <Table bulk={{ kind: 'purchase_orders', name: 'orders' }} rows={(pos || []).filter((p) => !['draft', 'pending_approval', 'rejected'].includes(p.status))} onRow={(r) => nav(`/purchase-orders/${r.id}`)} cols={[{ k: 'code', label: 'Order', render: (r) => <span className="mono">{r.code}</span> }, { k: 'party_name', label: 'Party' }, { k: 'order_date', label: 'Date', render: (r) => fdate(r.order_date) }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('purchase-order')]} />}
+        {tab === 'payments' && <Table bulk={{ kind: 'payments', name: 'payments' }} rows={(pays || []).filter((p) => p.direction === 'out')} exportSet="payments" onRow={(r) => nav(`/payments?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'party_name', label: 'Paid to' }, { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'purpose', label: 'Purpose' }, pdf('payment-voucher')]} />}
+        {tab === 'receipts' && <Table bulk={{ kind: 'payments', name: 'receipts' }} rows={(pays || []).filter((p) => p.direction === 'in')} onRow={(r) => nav(`/payments?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'pay_date', label: 'Date', render: (r) => fdate(r.pay_date) }, { k: 'party_name', label: 'Received from' }, { k: 'amount', label: 'Amount', money: true, sum: true }, pdf('receipt-voucher')]} />}
+        {tab === 'expenses' && <Table bulk={{ kind: 'expenses', name: 'expenses' }} rows={exps} onRow={(r) => nav(`/expenses?open=${r.id}`)} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'expense_date', label: 'Date', render: (r) => fdate(r.expense_date) }, { k: 'title', label: 'Expense' }, { k: 'category', label: 'Category' }, { k: 'total', label: 'Total', money: true, sum: true }, pdf('expense-voucher')]} />}
+        {tab === 'transfers' && <Table bulk={{ kind: 'transfers', name: 'transfers' }} rows={trs} cols={[{ k: 'code', label: 'Voucher', render: (r) => <span className="mono">{r.code}</span> }, { k: 'transfer_date', label: 'Date', render: (r) => fdate(r.transfer_date) }, { k: 'from_name', label: 'From' }, { k: 'to_name', label: 'To' }, { k: 'amount', label: 'Amount', money: true, sum: true }, pdf('transfer-voucher')]} />}
+        {tab === 'grns' && <Table bulk={{ kind: 'grns', name: 'goods-receipts' }} rows={grns} cols={[{ k: 'code', label: 'GRN', render: (r) => <span className="mono">{r.code}</span> }, { k: 'po_code', label: 'Order' }, { k: 'party_name', label: 'From' }, { k: 'receiving_date', label: 'Received', render: (r) => fdate(r.receiving_date) }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, pdf('grn')]} />}
+        {tab === 'bills' && <Table bulk={{ kind: 'purchase_bills', name: 'vendor-bills' }} rows={bills} exportSet="purchase_bills" cols={[{ k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> }, { k: 'bill_no', label: 'Vendor invoice' }, { k: 'bill_date', label: 'Date', render: (r) => fdate(r.bill_date) }, { k: 'party_name', label: 'Vendor' }, { k: 'po_code', label: 'Order' }, { k: 'gst_amount', label: 'GST', money: true, sum: true }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },
           { k: 'x', label: '', render: (r) => <span>{r.file_id && <a className="btn sm" href={`/api/files/${r.file_id}`} target="_blank" rel="noreferrer">Copy</a>} {r.status === 'posted' && can('billing', 'cancel') && <button className="btn sm ghost" onClick={async () => { const reason = await ask({ title: 'Cancel vendor bill', label: 'Reason', required: true, danger: true }); if (reason && (await run(() => post(`purchase-bills/${r.id}/cancel`, { reason }), 'Cancelled'))) reloadBills(); }}>Cancel</button>}
             {r.status === 'posted' && <SuperActions small onEdit={() => setBillEdit(r)} onDelete={async () => { if (await del(`purchase-bills/${r.id}`, `bill ${r.bill_no}`)) reloadBills(); }} />}</span> }]} />}
       </div>

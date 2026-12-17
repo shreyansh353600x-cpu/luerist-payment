@@ -111,7 +111,7 @@ export async function editPayment(ctx: Ctx, id: number, b: any) {
 async function voidExpense(c: Q, ctx: Ctx, e: any, reason: string) {
   const pays = await q<any>(`select * from payments where against_type = 'expense' and against_id = $1 and status not in ('reversed','cancelled','failed') and deleted_at is null`, [e.id], c);
   for (const p of pays) await voidPayment(c, ctx, p, reason);
-  if (e.status === 'approved') await voidEntry(c, ctx, e.journal_entry_id, reason);
+  if (e.status === 'approved') { await voidEntry(c, ctx, e.journal_entry_id, reason); await revertSourceCost(c, ctx, 'expense', e.id, e.expense_date); }
   await cancelPendingApprovals(c, 'expense', e.id, reason);
   await c.query(`update expenses set status = 'cancelled', payment_status = 'cancelled', updated_at = now() where id = $1`, [e.id]);
   return pays;
@@ -144,7 +144,7 @@ export async function editApprovedExpense(ctx: Ctx, id: number, b: any) {
     const ne = await createExpense(ctx, {
       __code: old.code, category: m.category, subcategory: m.subcategory, title: m.title, description: m.description, vendor_party_id: m.vendor_party_id, vendor_name: m.vendor_name,
       expense_date: m.expense_date, quantity: m.quantity, amount: m.amount, tax_applicable: m.tax_applicable, tax_rate: m.tax_rate, tax_amount: 'tax_amount' in b ? b.tax_amount : undefined,
-      tax_recoverable: m.tax_recoverable, accounting_class: m.accounting_class, expense_account_id: 'category' in b && b.category !== e.category ? undefined : m.expense_account_id,
+      tax_recoverable: m.tax_recoverable, itc_percent: m.itc_percent, accounting_class: m.accounting_class, expense_account_id: 'category' in b && b.category !== e.category ? undefined : m.expense_account_id,
       department: m.department, related_module: m.related_module, related_id: m.related_id, related_label: m.related_label, purchase_order_id: m.purchase_order_id,
       details: m.details, pay_mode: m.pay_mode, paid_from_account_id: m.paid_from_account_id, paid_personally_by: m.paid_personally_by, bill_file_id: m.bill_file_id, bill_no: m.details?.bill_no,
       notes: m.notes, approve_now: true,
@@ -488,7 +488,7 @@ export async function editBill(ctx: Ctx, id: number, b: any) {
     await c.query(`update purchase_bills set status = 'cancelled' where id = $1`, [id]);
     const old = await retireCode(c, 'purchase_bills', id, ['code', 'bill_no']);
     const nb = await createPurchaseBill(ctx, { po_id: bl.po_id, party_id: bl.party_id, bill_no: bl.bill_no, bill_date: bl.bill_date, goods_value: bl.goods_value, other_charges: bl.other_charges,
-      gst_amount: bl.gst_amount, file_id: bl.file_id, notes: bl.notes, cost_targets: bl.cost_targets, ...b, __code: old.code });
+      gst_amount: bl.gst_amount, file_id: bl.file_id, notes: bl.notes, cost_targets: bl.cost_targets, itc_percent: bl.itc_percent, gst_rate: bl.gst_rate, ...b, __code: old.code });
     await audit(ctx, 'edit', 'billing', 'purchase_bill', old.code, bl, nb, reason, c);
     return nb;
   });
@@ -624,7 +624,7 @@ export async function deleteUser(ctx: Ctx, id: number, b: any) {
 const SEEDED_LOCATIONS = ['Main Warehouse', 'Secondary Warehouse', 'College Stall', 'Manufacturer Location', 'Returns Area', 'Damaged Stock Area', 'Reserved Stock'];
 
 /** Wipes all business data and starts numbering again from 0001. Logins of Super Admins, roles and settings stay. */
-export async function resetAllData(ctx: Ctx, b: any) {
+export async function resetAllData(ctx: Ctx, b: any, opts: { keepFiles?: boolean } = {}) {
   needSuper(ctx);
   if (String(b.confirm || '').trim().toUpperCase() !== 'DELETE ALL DATA') throw bad('Type DELETE ALL DATA to confirm');
   const me = await one<any>(`select password_hash from users where id = $1`, [ctx.user.id]);
@@ -659,12 +659,15 @@ export async function resetAllData(ctx: Ctx, b: any) {
     await audit(ctx, 'reset_all_data', 'settings', 'system', 'reset', counts, { keep_staff_logins: keepStaff }, 'All business data deleted by Super Admin', c);
   });
   // uploaded files in Blob storage (best effort, after the database is clean)
-  if (blobs.length && process.env.BLOB_READ_WRITE_TOKEN) {
-    try {
-      const { del } = await import('@vercel/blob');
-      for (let i = 0; i < blobs.length; i += 50) await del(blobs.slice(i, i + 50).map((x) => x.blob_path), { token: process.env.BLOB_READ_WRITE_TOKEN } as any).catch(() => null);
-    } catch {}
-  }
-  return { ok: true, deleted: counts, today: today() };
+  if (!opts.keepFiles) await deleteBlobs(blobs.map((x) => x.blob_path));
+  return { ok: true, deleted: counts, today: today(), blob_paths: blobs.map((x) => x.blob_path) as string[] };
+}
+
+export async function deleteBlobs(paths: string[]) {
+  if (!paths.length || !process.env.BLOB_READ_WRITE_TOKEN) return;
+  try {
+    const { del } = await import('@vercel/blob');
+    for (let i = 0; i < paths.length; i += 50) await del(paths.slice(i, i + 50), { token: process.env.BLOB_READ_WRITE_TOKEN } as any).catch(() => null);
+  } catch {}
 }
 

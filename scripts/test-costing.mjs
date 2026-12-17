@@ -11,11 +11,12 @@ function client() {
     if (sc) cookie = sc.split(';')[0];
     return { status: res.status, ...(await res.json().catch(() => ({}))) };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b || {}), patch: (p, b) => call('PATCH', p, b) };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b || {}), patch: (p, b) => call('PATCH', p, b), cookie: () => cookie };
 }
 const must = (r, what) => { if (!r.ok) console.log('   →', r.status, r.error); log(!!r.ok, what); return r.data; };
 const fail = (r, what) => { log(!r.ok, `${what}${r.ok ? '' : ''}${!r.ok ? ' → ' + r.error : ' (was allowed!)'}`); return r; };
 const near = (a, b, d = 0.05) => Math.abs(Number(a) - Number(b)) < d;
+const today2 = () => new Date().toISOString().slice(0, 10);
 
 const A = client();
 const st = await A.get('setup/status');
@@ -210,6 +211,53 @@ log(Number(prods.find((p) => p.id === sun.id).available_gst) === 10, 'edited sal
 const pk = (await A.get('stock/packaging')).data;
 const pkTube = pk.items.find((x) => x.id === tube.id);
 log(pkTube && pkTube.total >= 500 && pkTube.locations.length >= 1, `packaging report: tubes ${pkTube?.total}, leftover ${pkTube?.leftover}`);
+
+// 10. GST claimable %, transport for an order into stock cost, bulk actions and spreadsheet import
+const sup2 = must(await A.post('parties', { name: 'Box Supplier', categories: ['supplier'], phone: '9000000401', gstin: '07AAAAA1111A1Z1' }), 'GST supplier');
+const box = must(await A.post('products', { sku: 'T-BOX', name: 'Test Box', category: 'Packaging Materials' }), 'box product');
+let bpo = must(await A.post('purchase-orders', { order_type: 'supply', party_id: sup2.id, approve_now: true, gst_applicable: true, gst_rate: 18, itc_percent: 50, items: [{ product_id: box.id, product_name: 'Test Box', quantity: 100, unit_price: 10 }] }), 'order with 50% claimable GST');
+must(await A.post(`purchase-orders/${bpo.id}/status`, { status: 'accepted' }), 'accepted');
+bpo = (await A.get(`purchase-orders/${bpo.id}`)).data;
+must(await A.post('grns', { po_id: bpo.id, location_id: wh.id, items: [{ po_item_id: bpo.items[0].id, product_id: box.id, dispatched_qty: 100, received_qty: 100 }] }), 'boxes received');
+must(await A.post('purchase-bills', { po_id: bpo.id, bill_no: 'BX-1', bill_date: today2(), goods_value: 1000, gst_amount: 180 }), 'bill: GST 180, 50% claimable (from order)');
+log(near(await unitCost(box.id), 10.9), `box cost ${(await unitCost(box.id)).toFixed(4)} = 10 + 0.90 GST not claimable`);
+const tr = must(await A.post('expenses', { category: 'Transport', title: 'Freight for boxes', amount: 200, tax_applicable: true, tax_rate: 18, itc_percent: 100, vendor_party_id: sup2.id,
+  related_module: 'purchase_orders', related_id: bpo.id, purchase_order_id: bpo.id, pay_mode: 'paid', paid_from_account_id: bank.id, approve_now: true, details: { transport_type: 'Supplier Transportation' } }), 'transport linked to the order');
+log(near(await unitCost(box.id), 12.9), `freight added to box cost → ${(await unitCost(box.id)).toFixed(4)} (12.90)`);
+const gr = (await A.get('reports/gst?period=all')).data;
+const bx = gr.itc.find((x) => x.doc_no === 'BX-1'), fr = gr.itc.find((x) => x.code === tr.code);
+log(bx && near(bx.claimable, 90) && near(bx.not_claimable, 90) && fr && near(fr.claimable, 36), `GST register: bill claimable ${bx?.claimable}, freight claimable ${fr?.claimable}`);
+v = await books('after GST + freight');
+log(near(v.invBal, v.stockVal, 1), `stock value ${v.stockVal.toFixed(2)} = books ${v.invBal.toFixed(2)}`);
+must(await A.post(`expenses/${tr.id}/delete`, { reason: 'test' }), 'freight deleted');
+log(near(await unitCost(box.id), 10.9), 'freight taken back off box cost');
+// bulk export / delete / edit
+const ex = await fetch(BASE + '/api/bulk/export', { method: 'POST', headers: { 'content-type': 'application/json', cookie: A.cookie() }, body: JSON.stringify({ name: 'x', format: 'xlsx', headers: ['A', 'B'], rows: [['1', 'two'], ['₹3,000', 'four']] }) });
+log(ex.ok && (await ex.arrayBuffer()).byteLength > 1000, 'selected rows exported to Excel');
+const e1 = must(await A.post('expenses', { category: 'Food', title: 'Tea', amount: 50, pay_mode: 'paid', paid_from_account_id: bank.id, approve_now: true }), 'expense 1');
+const e2 = must(await A.post('expenses', { category: 'Food', title: 'Snacks', amount: 80, pay_mode: 'paid', paid_from_account_id: bank.id, approve_now: true }), 'expense 2');
+const bd = must(await A.post('bulk/delete', { kind: 'expenses', ids: [e1.id, e2.id, 999999], reason: 'bulk test' }), 'bulk delete 3 (one missing)');
+log(bd.done === 2 && bd.failed.length === 1, `bulk delete: ${bd.done} done, ${bd.failed.length} failed`);
+fail(await Mf.post('bulk/delete', { kind: 'expenses', ids: [e1.id], reason: 'x' }), 'portal user cannot bulk delete');
+const be = must(await A.post('bulk/products', { ids: [sun.id, lip.id], changes: { selling_price: '+10%', gst_rate: 18 } }), 'bulk edit products');
+prods = (await A.get('products')).data;
+log(near(prods.find((p) => p.id === sun.id).selling_price, 658.9) && near(prods.find((p) => p.id === lip.id).selling_price, 328.9), 'prices +10% (599 → 658.90, 299 → 328.90)');
+// import from CSV
+const up = async (kind, csv, dry) => { const fd = new FormData(); fd.append('file', new Blob([csv], { type: 'text/csv' }), 'rows.csv'); if (dry) fd.append('dry_run', '1');
+  const r = await fetch(BASE + `/api/import/rows/${kind}`, { method: 'POST', body: fd, headers: { cookie: A.cookie() } }); return r.json(); };
+const tpl = await fetch(BASE + '/api/import/template/products', { headers: { cookie: A.cookie() } });
+log(tpl.ok && (await tpl.text()).includes('selling_price'), 'import template downloads');
+const csv = 'sku,name,category,selling_price,mrp,gst_rate\nT-SUN,,,700,700,\nT-NEWX,"New, Product",Lip Gloss,549,549,18\n';
+const d1 = await up('products', csv, true);
+log(d1.ok && d1.data.dry_run && d1.data.updated === 1 && d1.data.created === 1, `check file: ${d1.data?.created} new, ${d1.data?.updated} updated`);
+log(!(await A.get('products')).data.some((p) => p.sku === 'T-NEWX'), 'check file saved nothing');
+const d2 = await up('products', csv, false);
+log(d2.ok && !d2.data.dry_run && (await A.get('products')).data.some((p) => p.sku === 'T-NEWX' && p.name === 'New, Product'), 'products imported (quoted comma ok)');
+const d3 = await up('contacts', 'name,category,phone\nGood One,supplier,9000000501\nBad One,alien,9000000502\n', false);
+log(d3.ok && d3.data.blocked && d3.data.errors.length === 1 && !(await A.get('parties')).data.some((p) => p.name === 'Good One'), 'import with an error row is blocked (all-or-nothing)');
+const d4 = await up('expenses', `date,category,title,amount,gst_rate,gst_claim_percent,vendor,paid_from,order\n2026-10-20,Transport,Courier boxes,100,18,100,Box Supplier,bank,${bpo.code}\n`, false);
+log(d4.ok && d4.data.created === 1, 'transport imported from sheet, linked to an order');
+log(near(await unitCost(box.id), 11.9), `imported freight added to box cost → ${(await unitCost(box.id)).toFixed(4)}`);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

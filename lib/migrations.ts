@@ -843,4 +843,14 @@ alter table grn_items add column if not exists gst_batch_id int references batch
 alter table sales_orders add column if not exists stock_type text;
 `,
   },
+  {
+    version: 6,
+    name: 'GST claimable (input tax credit) percentage',
+    sql: `
+alter table purchase_orders add column if not exists itc_percent numeric(5,2) not null default 100;
+alter table purchase_bills add column if not exists itc_percent numeric(5,2) not null default 100;
+alter table purchase_bills add column if not exists gst_rate numeric(5,2);
+alter table expenses add column if not exists itc_percent numeric(5,2) not null default 100;
+`,
+  },
 ];

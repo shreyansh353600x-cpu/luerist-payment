@@ -153,7 +153,7 @@ export function Parties({ category }: { category: string }) {
       </PageHead>
       {pipeline && <Tabs tabs={[['active', 'Active'], ['pipeline', 'Prospects & negotiation'], ['other', 'On hold / inactive'], ['all', 'All']]} on={tab} set={setTab} />}
       <div className="card">
-        <Table rows={data ? rows : null} exportSet={category ? undefined : 'contacts'} onRow={(r) => nav(`/contacts/${r.id}`)}
+        <Table rows={data ? rows : null} bulk={{ kind: 'contacts', name: category || 'contacts', importKind: 'contacts' }} exportSet={category ? undefined : 'contacts'} onRow={(r) => nav(`/contacts/${r.id}`)}
           tools={!category && <Select value={cat} onChange={setCat} options={CATS} placeholder="All categories" />}
           cols={[
             { k: 'name', label: 'Name', render: (r) => <div><b>{r.name}</b><div className="small muted">{r.code}{r.contact_person ? ' · ' + r.contact_person : ''}</div></div>, text: (r) => `${r.name} ${r.code} ${r.phone}` },

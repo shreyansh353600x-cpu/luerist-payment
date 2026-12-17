@@ -42,7 +42,7 @@ export function Users() {
         {can('users', 'create') && <button className="btn primary" onClick={() => setEdit({ roles: ['employee'], status: 'active' })}>+ User</button>}
       </PageHead>
       <div className="card">
-        <Table rows={data} onRow={(u) => setEdit({ ...u })} cols={[
+        <Table rows={data} bulk={{ kind: 'users', name: 'users' }} onRow={(u) => setEdit({ ...u })} cols={[
           { k: 'full_name', label: 'User', render: (u) => <div><b>{u.full_name}</b> {u.is_super_admin && <Badge s="active">Super Admin</Badge>}<div className="small muted">@{u.username}{u.email ? ' · ' + u.email : ''}{u.employee_code ? ' · ' + u.employee_code : ''}</div></div> },
           { k: 'roles', label: 'Roles', render: (u) => u.roles.map((r: string) => <span key={r} className="chip">{title(r)}</span>) },
           { k: 'party_name', label: 'Linked profile' },
@@ -289,7 +289,7 @@ export function Audit() {
     <div>
       <PageHead title="Audit Log" sub="Append-only record of every important action — including the Super Admin’s. It cannot be edited or deleted." />
       <div className="card">
-        <Table rows={data} exportSet="audit" onRow={setOpen} tools={<><input placeholder="Module" value={mod} onChange={(e) => setMod(e.target.value)} /><input placeholder="Action" value={action} onChange={(e) => setAction(e.target.value)} /></>}
+        <Table rows={data} bulk={{ name: 'audit-log', noDelete: true }} exportSet="audit" onRow={setOpen} tools={<><input placeholder="Module" value={mod} onChange={(e) => setMod(e.target.value)} /><input placeholder="Action" value={action} onChange={(e) => setAction(e.target.value)} /></>}
           cols={[{ k: 'created_at', label: 'Time', render: (r) => fdt(r.created_at) }, { k: 'user_name', label: 'User' }, { k: 'action', label: 'Action', render: (r) => <b>{title(r.action)}</b> }, { k: 'module', label: 'Module', render: (r) => title(r.module) }, { k: 'record_id', label: 'Record', render: (r) => <span className="mono">{r.record_id}</span> }, { k: 'reason', label: 'Reason' }, { k: 'ip', label: 'IP', render: (r) => <span className="small muted">{r.ip}</span> }]} />
       </div>
       {open && (
@@ -364,9 +364,10 @@ function PackImport() {
   const [pv, setPv] = useState<any>(null);
   const [done, setDone] = useState<any>(null);
   const [agree, setAgree] = useState(false);
+  const [fresh, setFresh] = useState<any>({ on: false, password: '', keep_staff_logins: false });
   if (!st) return <Loading />;
   const info = pack ? { title: pack.title, note: pack.note, id: pack.id } : st.pack;
-  const body = pack ? { pack } : {};
+  const body: any = { ...(pack ? { pack } : {}), ...(fresh.on ? { fresh_start: { password: fresh.password, keep_staff_logins: fresh.keep_staff_logins } } : {}) };
   const ex = st.existing || {};
   const hasData = Number(ex.contacts) + Number(ex.orders) + Number(ex.payments) + Number(ex.funding) > 0;
   const R = (done || pv)?.result;
@@ -384,12 +385,24 @@ function PackImport() {
         <>
           <div className="row between"><div><b>{info.title}</b>{info.note && <div className="small muted">{info.note}</div>}</div>{st.pack?.counts && !pack && <div className="small muted">{Object.entries(st.pack.counts).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${n} ${title(k)}`).join(' · ')}</div>}</div>
           {st.already_imported && !pack && <div className="warn-box mt">This data was already imported on {fdate(String(st.already_imported.at).slice(0, 10))} by {st.already_imported.by}.</div>}
-          {hasData && !done && <div className="warn-box mt">Your ERP already has {ex.contacts} contact(s), {ex.orders} order(s), {ex.payments} payment(s) and {ex.funding} funding record(s). Importing adds to them — contacts with the same phone / name and products with the same SKU are reused. To start clean, use <b>Reset data</b> first.</div>}
+          {hasData && !done && (
+            <div className="warn-box mt">
+              Your ERP already has {ex.contacts} contact(s), {ex.orders} order(s), {ex.payments} payment(s) and {ex.funding} funding record(s). Importing adds to them — contacts with the same phone / name and products with the same SKU are reused.
+              <label className="row mt" style={{ gap: 6 }}><input type="checkbox" checked={fresh.on} onChange={(e) => { setFresh({ ...fresh, on: e.target.checked }); setPv(null); }} /> <b>Start fresh:</b> delete all existing business data first, then import (all in one step — if anything fails, nothing changes)</label>
+              {fresh.on && (
+                <div className="row mt" style={{ gap: 8 }}>
+                  <input className="input" type="password" placeholder="Your password" value={fresh.password} onChange={(e) => setFresh({ ...fresh, password: e.target.value })} style={{ width: 220 }} />
+                  <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={fresh.keep_staff_logins} onChange={(e) => setFresh({ ...fresh, keep_staff_logins: e.target.checked })} /> Keep staff logins</label>
+                </div>
+              )}
+            </div>
+          )}
+          {!hasData && st.already_imported && !pack && <label className="row mt small" style={{ gap: 6 }}><input type="checkbox" checked={fresh.on} onChange={(e) => setFresh({ ...fresh, on: e.target.checked })} /> Import again from scratch</label>}
           {!done && (
             <div className="row mt">
               <button className="btn" disabled={busy} onClick={async () => { setAgree(false); const r = await run(() => post('import/pack/preview', body)); if (r) setPv(r); }}>{pv ? 'Preview again' : 'Preview'}</button>
               {pv && <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> I checked the preview</label>}
-              {pv && <button className="btn primary" disabled={busy || !agree || (st.already_imported && !pack)} onClick={async () => { const r = await run(() => post('import/pack/run', body), 'Data imported'); if (r) { setDone(r); setPv(null); reloadLookups(); reload(); } }}>Import now</button>}
+              {pv && <button className="btn primary" disabled={busy || !agree || (st.already_imported && !pack && !fresh.on) || (fresh.on && !fresh.password)} onClick={async () => { const r = await run(() => post('import/pack/run', body), 'Data imported'); if (r) { setDone(r); setPv(null); reloadLookups(); reload(); } }}>Import now</button>}
             </div>
           )}
           {done && <div className="info-box mt"><b>Imported.</b> {done.log.length} steps done. <a href="/purchase-orders" onClick={(e) => { e.preventDefault(); nav('/purchase-orders'); }}>Open orders</a> · <a href="/inventory" onClick={(e) => { e.preventDefault(); nav('/inventory'); }}>Inventory</a> · <a href="/contacts" onClick={(e) => { e.preventDefault(); nav('/contacts'); }}>Contacts</a></div>}
@@ -401,6 +414,12 @@ function PackImport() {
                 {R.owed.map((o: any) => <Stat key={o.name + o.account} label={`Owed to ${o.name}`} value={inr(o.amount)} sub={o.account} />)}
                 <Stat label="GST input credit" value={inr(R.gst_input)} sub="Paid on bills — claimable" />
               </div>
+              {(done || pv).wiped && <div className="info-box small">Start fresh: {Object.entries((done || pv).wiped).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${n} ${title(k)}`).join(' · ') || 'nothing'} {done ? 'deleted' : 'will be deleted'} first.</div>}
+              {R.transport?.length > 0 && (
+                <div className="card"><div className="card-head"><h3>Transport & expenses</h3></div>
+                  <Table search={false} rows={R.transport} cols={[{ k: 'expense_date', label: 'Date', render: (r) => fdate(r.expense_date) }, { k: 'title', label: 'What', render: (r) => <div><b>{r.title}</b><div className="small muted">{r.code} · {r.vendor || ''}</div></div> }, { k: 'total', label: 'Amount', money: true, sum: true }, { k: 'to_stock', label: 'Cost goes to', render: (r) => (r.to_stock ? `Stock cost of ${r.order_code}` : r.order_code ? `Linked to ${r.order_code}` : 'Expense') }]} />
+                </div>
+              )}
               <div className="card"><div className="card-head"><h3>Orders</h3></div>
                 <Table search={false} rows={R.orders} cols={[{ k: 'code', label: 'Order' }, { k: 'party', label: 'With' }, { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> }, { k: 'total', label: 'Total', money: true, sum: true }, { k: 'paid', label: 'Paid', money: true, sum: true }, { k: 'pending', label: 'Pending', money: true, sum: true }]} />
               </div>

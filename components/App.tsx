@@ -64,6 +64,7 @@ const NAV: [string, NavItem[]][] = [
   ['Accounts', [
     { to: '/ledger', label: 'Ledger', ic: '≣', show: (c) => c('ledger') },
     { to: '/reports', label: 'Financial Reports', ic: '◧', show: (c) => c('reports') || c('ledger') },
+    { to: '/gst', label: 'GST & Input Credit', ic: '%', show: (c) => c('reports') || c('ledger') },
     { to: '/billing', label: 'Billing & Documents', ic: '⎙', show: (c) => c('billing') || c('payments') || c('sales') },
     { to: '/contacts', label: 'Contact Directory', ic: '☏', show: (c) => c('contacts') },
   ]],
@@ -312,6 +313,7 @@ function Router() {
     case 'sales': return b === 'new' ? <SaleForm /> : b && c === 'edit' ? <SaleForm key={`edit-${b}`} id={Number(b)} /> : b ? <SaleDetail id={Number(b)} /> : <SalesList />;
     case 'ledger': return <Ledger />;
     case 'reports': return <Reports />;
+    case 'gst': return <Reports key="gst" initial="gst" />;
     case 'billing': return <Billing />;
     case 'users': return <Users />;
     case 'roles': return <Roles />;

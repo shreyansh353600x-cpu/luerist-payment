@@ -5,6 +5,7 @@ import { post, reverse, acct, acctByCode, moneyAccount, ensureFunds } from '../l
 import { registerApproval, submitForApproval, pendingFor } from '../approvals';
 import { getSetting } from '../setup';
 import { createPayment, refreshLinked } from './payments';
+import { applyBillCost, revertSourceCost } from './costing';
 
 // Transport and Food sections are filtered views over the same expense records, so nothing is entered twice.
 export function moduleForCategory(cat: string) {
@@ -32,9 +33,18 @@ export async function postExpense(c: Q, ctx: Ctx, e: any) {
     return null;
   }
   const lines: any[] = [];
-  const nonRecoverable = e.tax_recoverable ? 0 : Number(e.tax_amount);
-  lines.push({ account_id: e.expense_account_id, debit: r2(Number(e.amount) + nonRecoverable), memo: e.title });
-  if (e.tax_recoverable && Number(e.tax_amount) > 0) lines.push({ account_id: await acct('gst_input', c), debit: e.tax_amount, memo: 'GST input' });
+  // GST: the claimable share (input tax credit) goes to GST input, the rest is part of the cost
+  const itc = e.tax_recoverable === false ? 0 : Number(e.itc_percent ?? 100);
+  const claimable = r2((Number(e.tax_amount) * itc) / 100);
+  const cost = r2(Number(e.amount) + Number(e.tax_amount) - claimable);
+  // inbound transport / charges for an order become part of that order's stock cost
+  const toStock = !!e.purchase_order_id && (e.details?.add_to_stock ?? e.category === 'Transport') !== false && cost > 0;
+  if (toStock) {
+    const r = await applyBillCost(c, { id: e.id, po_id: e.purchase_order_id, other: cost, source_type: 'expense' });
+    if (r2(cost - r.to_cogs) > 0) lines.push({ account_id: await acct('inventory', c), debit: r2(cost - r.to_cogs), memo: `${e.title} (added to stock cost)` });
+    if (r.to_cogs > 0) lines.push({ account_id: await acct('cogs', c), debit: r.to_cogs, memo: 'Share for units already sold / used' });
+  } else if (cost > 0) lines.push({ account_id: e.expense_account_id, debit: cost, memo: e.title });
+  if (claimable > 0) lines.push({ account_id: await acct('gst_input', c), debit: claimable, memo: `GST input (claimable ${itc}%)` });
   lines.push({ account_id: await acct('ap', c), party_id: e.vendor_party_id, credit: e.total });
   const je = await post(c, ctx, {
     date: e.expense_date, narration: `Expense ${e.code}: ${e.title}${e.related_label ? ' · ' + e.related_label : ''}`, module: moduleForCategory(e.category), type: 'expense', id: e.id, lines,
@@ -72,7 +82,9 @@ function normalise(b: any) {
   const amount = money(b.amount ?? 0, 'amount', true);
   const taxApplicable = !!b.tax_applicable;
   const rate = taxApplicable ? Number(b.tax_rate || 0) : 0;
-  const tax = taxApplicable ? (b.tax_amount !== undefined && b.tax_amount !== '' ? r2(b.tax_amount) : r2((amount * rate) / 100)) : 0;
+  const tax = taxApplicable ? (b.tax_amount !== undefined && b.tax_amount !== '' && b.tax_amount !== null ? r2(b.tax_amount) : r2((amount * rate) / 100)) : 0;
+  const itcRaw = b.itc_percent !== undefined && b.itc_percent !== null && b.itc_percent !== '' ? Number(b.itc_percent) : b.tax_recoverable === false ? 0 : 100;
+  if (!(itcRaw >= 0 && itcRaw <= 100)) throw bad('GST claimable % must be between 0 and 100');
   const details = { ...(b.details || {}) };
   if (b.category === 'Transport') {
     const parts = ['freight', 'loading', 'other_charges'].map((k) => Number(details[k] || 0));
@@ -84,7 +96,8 @@ function normalise(b: any) {
     if (sum > 0 && !b.amount) (b as any).__amount = sum;
   }
   const amt = (b as any).__amount ?? amount;
-  return { amount: amt, tax_applicable: taxApplicable, tax_rate: rate, tax_amount: tax, total: r2(amt + tax), details };
+  const tax2 = taxApplicable && (b as any).__amount !== undefined && !(b.tax_amount !== undefined && b.tax_amount !== '' && b.tax_amount !== null) ? r2((amt * rate) / 100) : tax;
+  return { amount: amt, tax_applicable: taxApplicable, tax_rate: rate, tax_amount: tax2, total: r2(amt + tax2), details, itc_percent: taxApplicable ? itcRaw : 100 };
 }
 
 export async function createExpense(ctx: Ctx, b: any, opts: { c?: Q } = {}) {
@@ -108,13 +121,13 @@ export async function createExpense(ctx: Ctx, b: any, opts: { c?: Q } = {}) {
     const e = await one<any>(
       `insert into expenses(code, category, subcategory, title, description, vendor_party_id, vendor_name, expense_date, quantity, amount, tax_applicable, tax_rate, tax_amount,
          tax_recoverable, total, accounting_class, expense_account_id, department, related_module, related_id, related_label, purchase_order_id, details, pay_mode,
-         paid_from_account_id, paid_personally_by, bill_file_id, notes, status, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'draft',$29) returning *`,
+         paid_from_account_id, paid_personally_by, bill_file_id, notes, status, created_by, itc_percent)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,'draft',$29,$30) returning *`,
       [code, b.category, b.subcategory || null, b.title, b.description || null, b.vendor_party_id || null, b.vendor_name || null, date, b.quantity || null,
-        n.amount, n.tax_applicable, n.tax_rate, n.tax_amount, b.tax_recoverable !== false, n.total, b.accounting_class || 'operating', accountId,
+        n.amount, n.tax_applicable, n.tax_rate, n.tax_amount, n.itc_percent > 0, n.total, b.accounting_class || 'operating', accountId,
         b.department || ctx.user.department || null, b.related_module || null, b.related_id || null, b.related_label || null, b.purchase_order_id || null,
         JSON.stringify({ ...n.details, bill_no: b.bill_no || n.details.bill_no || null }), b.pay_mode || 'later', b.paid_from_account_id || null, b.paid_personally_by || null,
-        b.bill_file_id || null, b.notes || null, ctx.user.id],
+        b.bill_file_id || null, b.notes || null, ctx.user.id, n.itc_percent],
       c,
     );
     await audit(ctx, 'create', mod, 'expense', code, null, e, null, c);
@@ -150,9 +163,9 @@ export async function updateExpense(ctx: Ctx, id: number, b: any) {
     const sets: string[] = [];
     const vals: any[] = [id];
     for (const k of FIELDS) {
-      if (k in b && !['amount', 'tax_rate', 'tax_applicable', 'details'].includes(k)) { vals.push(b[k] === '' ? null : b[k]); sets.push(`${k} = $${vals.length}`); }
+      if (k in b && !['amount', 'tax_rate', 'tax_applicable', 'tax_recoverable', 'details'].includes(k)) { vals.push(b[k] === '' ? null : b[k]); sets.push(`${k} = $${vals.length}`); }
     }
-    for (const [k, v] of Object.entries({ amount: n.amount, tax_applicable: n.tax_applicable, tax_rate: n.tax_rate, tax_amount: n.tax_amount, total: n.total, details: JSON.stringify(n.details), expense_account_id: accountId, status: 'draft' })) {
+    for (const [k, v] of Object.entries({ amount: n.amount, tax_applicable: n.tax_applicable, tax_rate: n.tax_rate, tax_amount: n.tax_amount, total: n.total, details: JSON.stringify(n.details), expense_account_id: accountId, status: 'draft', itc_percent: n.itc_percent, tax_recoverable: n.itc_percent > 0 })) {
       vals.push(v); sets.push(`${k} = $${vals.length}`);
     }
     const row = await one<any>(`update expenses set ${sets.join(', ')}, updated_at = now() where id = $1 returning *`, vals, c);
@@ -190,6 +203,7 @@ export async function expenseAction(ctx: Ctx, id: number, action: string, b: any
         }
       }
       if (e.journal_entry_id) await reverse(c, ctx, e.journal_entry_id, b.reason);
+      await revertSourceCost(c, ctx, 'expense', id, today());
       await c.query(`update expenses set status = 'cancelled', payment_status = 'cancelled' where id = $1`, [id]);
     } else throw bad('Unknown action');
     await audit(ctx, action, mod, 'expense', e.code, { status: e.status }, { action }, b.reason || null, c);

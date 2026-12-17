@@ -111,7 +111,7 @@ export function Employees() {
         {can('payroll', 'view') && <Stat label="Monthly salary bill" value={inr0(rows.filter((r) => r.status === 'active').reduce((s, r) => s + Number(r.fixed_salary || 0), 0))} />}
       </div>
       <div className="card">
-        <Table rows={data} onRow={(r) => nav(`/hr/employees?open=${r.id}`)} tools={<Select value={status} onChange={setStatus} options={[['active', 'Active'], ['on_notice', 'On notice'], ['inactive', 'Inactive'], ['exited', 'Exited']]} placeholder="All" />}
+        <Table rows={data} bulk={{ kind: 'employees', name: 'employees' }} onRow={(r) => nav(`/hr/employees?open=${r.id}`)} tools={<Select value={status} onChange={setStatus} options={[['active', 'Active'], ['on_notice', 'On notice'], ['inactive', 'Inactive'], ['exited', 'Exited']]} placeholder="All" />}
           cols={[
             { k: 'full_name', label: 'Employee', render: (r) => <div><b>{r.full_name}</b><div className="small muted">{r.code} · {r.designation || '—'}</div></div>, text: (r) => `${r.full_name} ${r.code}` },
             { k: 'department', label: 'Department' }, { k: 'employment_type', label: 'Type', render: (r) => title(r.employment_type) },
@@ -335,7 +335,7 @@ export function Payroll() {
         }}>+ Run payroll</button>}
       </PageHead>
       <div className="card">
-        <Table rows={data} onRow={(r) => nav(`/hr/payroll?open=${r.id}`)} cols={[
+        <Table rows={data} bulk={{ name: 'payroll', noDelete: true }} onRow={(r) => nav(`/hr/payroll?open=${r.id}`)} cols={[
           { k: 'period', label: 'Month' }, { k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> }, { k: 'employees', label: 'Employees', num: true },
           { k: 'gross', label: 'Gross', money: true, sum: true }, { k: 'net', label: 'Net pay', money: true, sum: true }, { k: 'paid_count', label: 'Paid', render: (r) => `${r.paid_count}/${r.employees}` },
           { k: 'status', label: 'Status', render: (r) => <Badge s={r.status} /> },

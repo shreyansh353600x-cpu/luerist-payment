@@ -28,7 +28,7 @@ export function FundingList() {
         </div>
       )}
       <div className="card">
-        <Table rows={data?.rows} exportSet="funding" onRow={(r) => nav(`/funding/${r.id}`)} tools={<Select value={kind} onChange={setKind} options={KINDS} placeholder="All types" />}
+        <Table rows={data?.rows} bulk={{ kind: 'funding', name: 'funding' }} exportSet="funding" onRow={(r) => nav(`/funding/${r.id}`)} tools={<Select value={kind} onChange={setKind} options={KINDS} placeholder="All types" />}
           cols={[
             { k: 'code', label: 'ID', render: (r) => <span className="mono">{r.code}</span> },
             { k: 'kind', label: 'Type', render: (r) => title(r.kind) },
@@ -300,7 +300,7 @@ export function Trading() {
         </div>
       </div>
       <div className="card mt">
-        <Table rows={data?.entries} cols={[
+        <Table rows={data?.entries} bulk={{ kind: 'trading', name: 'trading-entries' }} cols={[
           { k: 'entry_date', label: 'Date', render: (r) => fdate(r.entry_date) }, { k: 'account_name', label: 'Account' },
           { k: 'realized_pl', label: 'Realized P/L', money: true, sum: true }, { k: 'charges', label: 'Charges', money: true, sum: true },
           { k: 'net', label: 'Net', money: true, render: (r) => <b className={r.realized_pl - r.charges >= 0 ? 'pos' : 'neg'}>{inr(r.realized_pl - r.charges)}</b> },
@@ -415,7 +415,7 @@ export function Accounts({ tab: initial }: { tab: string }) {
       <Tabs tabs={[['accounts', 'Accounts'], ['transfers', 'Transfers']]} on={tab} set={(t) => { setTab(t); nav(t === 'transfers' ? '/transfers' : '/accounts'); }} />
       {tab === 'accounts' && (
         <div className="card">
-          <Table rows={accs} onRow={(r) => setStmt(r)} cols={[
+          <Table rows={accs} bulk={{ kind: 'accounts', name: 'money-accounts' }} onRow={(r) => setStmt(r)} cols={[
             { k: 'code', label: 'Code', render: (r) => <span className="mono">{r.code}</span> },
             { k: 'name', label: 'Account', render: (r) => <div><b>{r.name}</b>{r.party_name && <div className="small muted">Held by {r.party_name}</div>}</div> },
             { k: 'subtype', label: 'Type', render: (r) => title(r.subtype) },
@@ -430,7 +430,7 @@ export function Accounts({ tab: initial }: { tab: string }) {
       )}
       {tab === 'transfers' && (
         <div className="card">
-          <Table rows={trs} exportSet="transfers" cols={[
+          <Table rows={trs} bulk={{ kind: 'transfers', name: 'transfers' }} exportSet="transfers" cols={[
             { k: 'code', label: 'Transfer', render: (r) => <div><span className="mono">{r.code}</span><div className="small muted">{fdate(r.transfer_date)} {r.transfer_time}</div></div> },
             { k: 'from_name', label: 'From → To', render: (r) => <div>{r.from_name} → <b>{r.to_name}</b><div className="small muted">{r.purpose}</div></div> },
             { k: 'amount', label: 'Amount', money: true, sum: true }, { k: 'charges', label: 'Charges', money: true },
@@ -469,7 +469,7 @@ export function Statement({ account, onClose }: { account: any; onClose: () => v
         {data && <div className="row" style={{ gap: 18, marginLeft: 'auto' }}><span>Opening <b>{inr(data.opening)}</b></span><span>Closing <b>{inr(data.closing)}</b></span></div>}
       </div>
       <div className="card">
-        <Table rows={data?.lines} pageSize={50} cols={[
+        <Table rows={data?.lines} bulk={{ name: 'statement', noDelete: true }} pageSize={50} cols={[
           { k: 'entry_date', label: 'Date', render: (r) => fdate(r.entry_date) }, { k: 'txn_no', label: 'Txn', render: (r) => <span className="mono">{r.txn_no}</span> },
           { k: 'narration', label: 'Narration', render: (r) => <div>{r.narration}{r.party_name && <div className="small muted">{r.party_name}</div>}{r.status !== 'posted' && <Badge s={r.status} />}</div> },
           { k: 'debit', label: 'Debit (in)', money: true, sum: true }, { k: 'credit', label: 'Credit (out)', money: true, sum: true }, { k: 'balance', label: 'Balance', money: true },
@@ -492,7 +492,7 @@ export function Wallets() {
         {can('wallets', 'create') && <button className="btn primary" onClick={() => setAdding(true)}>+ Wallet holder</button>}
       </PageHead>
       <div className="card">
-        <Table rows={data?.rows} onRow={(r) => nav(`/contacts/${r.id}`)} cols={[
+        <Table rows={data?.rows} bulk={{ kind: 'contacts', name: 'wallet-holders' }} onRow={(r) => nav(`/contacts/${r.id}`)} cols={[
           { k: 'name', label: 'Wallet holder', render: (r) => <div><b>{r.name}</b><div className="small muted">{r.code} · {r.phone}</div></div> },
           { k: 'received', label: 'Received from LUÉRIST', money: true, sum: true }, { k: 'paid_out', label: 'Payments made', money: true, sum: true },
           { k: 'balance', label: 'Available balance', money: true, sum: true, render: (r) => <b>{inr(r.balance)}</b> },
@@ -655,7 +655,7 @@ export function Payments() {
         {can('payments', 'create') && <button className="btn primary" onClick={() => setCreating(true)}>+ Payment</button>}
       </PageHead>
       <div className="card">
-        <Table rows={data} exportSet="payments" onRow={(r) => nav(`/payments?open=${r.id}`)}
+        <Table rows={data} bulk={{ kind: 'payments', name: 'payments' }} exportSet="payments" onRow={(r) => nav(`/payments?open=${r.id}`)}
           tools={<>
             <Select value={dir} onChange={setDir} options={[['out', 'Money out'], ['in', 'Money in']]} placeholder="In & out" />
             <Select value={status} onChange={setStatus} options={[['pending_approval', 'Pending approval'], ['approved', 'Approved – to pay'], ['submitted', 'Submitted – verify'], ['completed', 'Completed'], ['failed', 'Failed'], ['reversed', 'Reversed'], ['cancelled', 'Cancelled']]} placeholder="All statuses" />

@@ -252,12 +252,54 @@ export async function reportsBundle(ctx: Ctx, kind: string, f: any) {
     );
   }
   if (kind === 'gst') {
-    return one<any>(
+    const r = await one<any>(
       `select coalesce(sum(l.credit - l.debit) filter (where a.subtype = 'gst_output'),0) as output_tax,
               coalesce(sum(l.debit - l.credit) filter (where a.subtype = 'gst_input'),0) as input_credit
        from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.id = l.account_id where e.entry_date between $1 and $2`,
       [from, to],
-    ).then((r: any) => ({ from, to, ...r, net_payable: r2(Number(r.output_tax) - Number(r.input_credit)) }));
+    );
+    // Input tax credit register: every purchase bill and expense with GST — how much can be claimed
+    const bills = await q<any>(
+      `select 'Vendor bill' as doc_type, b.id, b.code, b.bill_no as doc_no, b.bill_date as doc_date, p.name as party, p.gstin, po.code as order_code,
+         (b.goods_value + b.other_charges) as taxable, b.gst_rate as rate, b.gst_amount as gst, b.itc_percent,
+         round(b.gst_amount * b.itc_percent / 100, 2) as claimable
+       from purchase_bills b join parties p on p.id = b.party_id left join purchase_orders po on po.id = b.po_id
+       where b.status = 'posted' and b.deleted_at is null and b.gst_amount > 0 and b.bill_date between $1 and $2`,
+      [from, to],
+    );
+    const exps = await q<any>(
+      `select case when e.category = 'Transport' then 'Transport' else 'Expense' end as doc_type, e.id, e.code, e.details->>'bill_no' as doc_no, e.expense_date as doc_date,
+         coalesce(p.name, e.vendor_name) as party, p.gstin, po.code as order_code, e.amount as taxable, e.tax_rate as rate, e.tax_amount as gst,
+         case when e.tax_recoverable then e.itc_percent else 0 end as itc_percent,
+         round(e.tax_amount * (case when e.tax_recoverable then e.itc_percent else 0 end) / 100, 2) as claimable
+       from expenses e left join parties p on p.id = e.vendor_party_id left join purchase_orders po on po.id = e.purchase_order_id
+       where e.status = 'approved' and e.deleted_at is null and e.tax_amount > 0 and e.expense_date between $1 and $2`,
+      [from, to],
+    );
+    const itc = [...bills, ...exps].map((x) => ({ ...x, taxable: r2(x.taxable), gst: r2(x.gst), claimable: r2(x.claimable), not_claimable: r2(Number(x.gst) - Number(x.claimable)) }))
+      .sort((a, b) => String(a.doc_date).localeCompare(String(b.doc_date)));
+    // GST on open orders that hasn't been billed yet — becomes claimable once the vendor's GST invoice is recorded
+    const expected = await q<any>(
+      `select po.id, po.code, p.name as party, p.gstin, po.gst_rate as rate, po.gst_taxable, po.gst_amount as order_gst, po.itc_percent,
+         coalesce((select sum(b.gst_amount) from purchase_bills b where b.po_id = po.id and b.status = 'posted' and b.deleted_at is null),0) as billed_gst
+       from purchase_orders po join parties p on p.id = po.party_id
+       where po.deleted_at is null and po.gst_applicable and po.gst_amount > 0 and po.status not in ('draft','pending_approval','rejected','cancelled')`,
+    );
+    const open = expected.map((x) => {
+      const left = Math.max(0, r2(Number(x.order_gst) - Number(x.billed_gst)));
+      return { ...x, gst_pending: left, claimable_later: r2((left * Number(x.itc_percent)) / 100) };
+    }).filter((x) => x.gst_pending > 0);
+    const sales = await one<any>(
+      `select coalesce(sum(taxable_total),0) as taxable, coalesce(sum(tax_total),0) as tax, count(*) as n from sales_orders where status <> 'cancelled' and deleted_at is null and order_date between $1 and $2`,
+      [from, to],
+    );
+    return {
+      from, to, ...r, net_payable: r2(Number(r.output_tax) - Number(r.input_credit)), itc, open_orders: open, sales,
+      totals: {
+        gst_paid: r2(itc.reduce((a, x) => a + x.gst, 0)), claimable: r2(itc.reduce((a, x) => a + x.claimable, 0)), not_claimable: r2(itc.reduce((a, x) => a + x.not_claimable, 0)),
+        claimable_later: r2(open.reduce((a, x) => a + x.claimable_later, 0)),
+      },
+    };
   }
   throw new Error('Unknown report');
 }

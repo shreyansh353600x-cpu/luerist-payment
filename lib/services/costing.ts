@@ -99,10 +99,11 @@ async function productBatches(c: Q, productId: number) {
  * Plans and applies a bill's landed cost (other charges). Returns the amount that has to be booked to Cost of Goods Sold
  * instead of stock (units already gone), so the caller can split the journal lines.
  */
-export async function applyBillCost(c: Q, bill: { id: number; po_id: number | null; other: number; targets?: any[] | null }) {
+export async function applyBillCost(c: Q, bill: { id: number; po_id: number | null; other: number; targets?: any[] | null; source_type?: string }) {
   const amount = r2(bill.other);
   if (!(amount > 0)) return { to_cogs: 0, waiting: 0 };
-  const meta = { source_type: 'purchase_bill', source_id: bill.id, po_id: bill.po_id };
+  const sourceType = bill.source_type || 'purchase_bill';
+  const meta = { source_type: sourceType, source_id: bill.id, po_id: bill.po_id };
   const targets = (bill.targets || []).filter((t: any) => Number(t.product_id) && Number(t.amount) > 0);
   if (targets.length) {
     const sum = r2(targets.reduce((s: number, t: any) => s + Number(t.amount), 0));
@@ -131,7 +132,7 @@ export async function applyBillCost(c: Q, bill: { id: number; po_id: number | nu
   }
   const waiting = r2(amount - applied);
   if (waiting > 0) {
-    await c.query(`insert into cost_allocations(source_type, source_id, po_id, amount, remaining) values ('purchase_bill',$1,$2,$3,$3)`, [bill.id, bill.po_id, waiting]);
+    await c.query(`insert into cost_allocations(source_type, source_id, po_id, amount, remaining) values ($4,$1,$2,$3,$3)`, [bill.id, bill.po_id, waiting, sourceType]);
   }
   return { to_cogs: toCogs, waiting };
 }

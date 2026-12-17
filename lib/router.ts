@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import * as BULK from './services/bulk';
 import * as CST from './services/costing';
 import * as PK from './services/pack';
 import { HttpError, dbConfigured, q, one } from './db';
@@ -317,6 +318,24 @@ r('GET', 'pdf/:type/:id', async ({ ctx, p, qs }) => {
     headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `${qs.download ? 'attachment' : 'inline'}; filename="${d.name}"`, 'Cache-Control': 'private, no-store' },
   });
 }, { raw: true });
+r('POST', 'bulk/delete', async ({ ctx, b }) => BULK.bulkDelete(ctx, b));
+r('POST', 'bulk/products', async ({ ctx, b }) => BULK.bulkProducts(ctx, b));
+r('POST', 'bulk/export', async ({ ctx, b }) => {
+  const d = await BULK.exportRows(b);
+  await audit(ctx, 'export', String(b.name || 'selection'), 'export', b.format || 'xlsx', null, { rows: (b.rows || []).length });
+  return new NextResponse(new Uint8Array(d.body), { headers: { 'Content-Type': d.mime, 'Content-Disposition': `attachment; filename="${d.name}"`, 'Cache-Control': 'private, no-store' } });
+}, { raw: true });
+r('GET', 'import/template/:kind', async ({ p }) => {
+  const d = BULK.importTemplate(p.kind);
+  return new NextResponse(new Uint8Array(d.body), { headers: { 'Content-Type': d.mime, 'Content-Disposition': `attachment; filename="${d.name}"`, 'Cache-Control': 'private, no-store' } });
+}, { raw: true });
+r('POST', 'import/rows/:kind', async ({ ctx, p, req }) => {
+  const fd = await req.formData();
+  const file = fd.get('file') as File | null;
+  if (!file || typeof (file as any).arrayBuffer !== 'function') throw new HttpError(400, 'Choose a .xlsx or .csv file');
+  if (file.size > 4_000_000) throw new HttpError(413, 'File is too large (max 4 MB)');
+  return BULK.importRows(ctx, p.kind, Buffer.from(await file.arrayBuffer()), (file as any).name || 'upload.xlsx', fd.get('dry_run') === '1');
+});
 r('GET', 'export/:dataset', async ({ ctx, p, qs }) => {
   const d = await exportData(ctx, p.dataset, qs.format || 'csv', qs);
   await audit(ctx, 'export', p.dataset, 'export', qs.format || 'csv', null, { filters: qs });

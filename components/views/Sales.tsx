@@ -27,7 +27,7 @@ export function SalesList() {
         <Stat label="Payment pending" value={inr0(due)} tone={due > 0 ? 'neg' : ''} />
       </div>
       <div className="card">
-        <Table rows={data} exportSet="sales" exportQs={qs({ channel, from, to })} onRow={(r) => nav(`/sales/${r.id}`)}
+        <Table rows={data} bulk={{ kind: 'sales', name: 'sales' }} exportSet="sales" exportQs={qs({ channel, from, to })} onRow={(r) => nav(`/sales/${r.id}`)}
           tools={<>
             <Select value={channel} onChange={setChannel} options={CHANNELS} placeholder="All channels" />
             <Select value={pstatus} onChange={setPstatus} options={[['pending', 'Pending'], ['partially_paid', 'Partially paid'], ['paid', 'Paid'], ['refund_due', 'Refund due'], ['refunded', 'Refunded']]} placeholder="Any payment" />
